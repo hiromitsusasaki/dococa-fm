@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { upsertHistory } from "../../../src/worker/db/history";
 import { getItemVecs, insertItem, setItemVec } from "../../../src/worker/db/items";
-import { insertEpisode } from "../../../src/worker/db/episodes";
+import { getEpisode, insertEpisode } from "../../../src/worker/db/episodes";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { recordListen } from "../../../src/worker/db/listens";
 import { createListener, getListener, updateListener } from "../../../src/worker/db/listeners";
@@ -131,7 +131,7 @@ describe("POST /stations/:key/next", () => {
 
 describe("POST /stations/:key/next with the dial, first and a letter", () => {
   type Line = { type: string; bridge?: string; letterId?: string };
-  type Full = { episode: { segments: { slot: string; itemId: string; lines: Line[] }[] } };
+  type Full = { episode: { id: string; segments: { slot: string; itemId: string; lines: Line[] }[] } };
   const idOf = (cookie: string) => cookie.split("=")[1]!.split(".")[0]!;
   const send = (key: string, cookie: string, body: unknown) =>
     app.request(`/stations/${key}/next`, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body) }, env);
@@ -278,6 +278,66 @@ describe("POST /stations/:key/next with the dial, first and a letter", () => {
     const asked = await insertLetter(env.DB, letterDraft(near.id, { listenerId: writer.id, body: "別の手紙", bodyJa: "別の手紙" }));
     const world = (await (await send("world", cookie, { letterId: asked.id })).json()) as Full;
     expect(world.episode.segments[0]!.slot).toBe("far");
+  });
+
+  it("saves the asked mark when the listener's requested letter airs on their own station", async () => {
+    const cookie = await newSession();
+    const { me, mine, near } = await seedMine(cookie);
+    await wakeDial(me, near.id);
+    const res = await send("mine", cookie, { dial: 0, first: true, letterId: mine.id });
+    expect(res.status).toBe(200);
+    const { episode } = (await res.json()) as Full;
+    expect(episode.segments[0]!.lines.some((l) => l.type === "letter" && l.letterId === mine.id)).toBe(true);
+    const stored = await getEpisode(env.DB, episode.id);
+    expect(stored?.report.selection).toEqual({ asked: true });
+  });
+
+  it("leaves no asked mark when an unknown, private, withdrawn, reply or sourceless letter falls back to the normal programme", async () => {
+    const cookie = await newSession();
+    const { me, mine, near, other } = await seedMine(cookie);
+    await wakeDial(me, near.id);
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    const withdrawn = await insertLetter(env.DB, letterDraft(near.id, { listenerId: me, body: "取り下げ", bodyJa: "取り下げ" }));
+    await setLetterStatus(env.DB, withdrawn.id, "withdrawn");
+    const rejected = await insertLetter(env.DB, letterDraft(near.id, { listenerId: other.id, body: "非公開", bodyJa: "非公開" }));
+    await setLetterStatus(env.DB, rejected.id, "rejected");
+    const reply = await insertLetter(env.DB, letterDraft(near.id, { kind: "reply", listenerId: other.id, parentLetterId: mine.id, body: "一言", bodyJa: "一言" }));
+    const sourceless = await insertLetter(env.DB, letterDraft(near.id, { kind: "found", listenerId: null, sourceAuthor: "@x", sourceUrl: null, body: "出典なし", bodyJa: "出典なし" }));
+    for (const id of [unknown, withdrawn.id, rejected.id, reply.id, sourceless.id]) {
+      const res = await send("mine", cookie, { dial: 0, first: true, letterId: id });
+      expect(res.status, id).toBe(200);
+      const { episode } = (await res.json()) as Full;
+      expect(episode.segments.length, id).toBeGreaterThan(0);
+      expect(episode.segments.flatMap((s) => s.lines).some((l) => l.type === "letter" && l.letterId === id), id).toBe(false);
+      const stored = await getEpisode(env.DB, episode.id);
+      expect(stored?.report.selection, id).toBeUndefined();
+    }
+  });
+
+  it("ignores a requested letter on the world and public stations and leaves no asked mark", async () => {
+    const cookie = await newSession();
+    const { mine } = await seedMine(cookie);
+    const world = await send("world", cookie, { letterId: mine.id });
+    expect(world.status).toBe(200);
+    const worldEp = (await world.json()) as Full;
+    expect((await getEpisode(env.DB, worldEp.episode.id))?.report.selection).toBeUndefined();
+
+    const owner = await createListener(env.DB);
+    await updateListener(env.DB, owner.id, { stationSlug: "hiro", stationPublic: true });
+    const work = await insertItem(env.DB, itemDraft({ title: "owner-work" }));
+    const own = await insertLetter(env.DB, letterDraft(work.id, { listenerId: owner.id, body: "持ち主の手紙", bodyJa: "持ち主の手紙" }));
+    const pub = await send("s:hiro", cookie, { letterId: own.id });
+    expect(pub.status).toBe(200);
+    const pubEp = (await pub.json()) as Full;
+    expect(pubEp.episode.segments[0]!.lines.some((l) => l.type === "letter" && l.letterId === own.id)).toBe(true);
+    expect((await getEpisode(env.DB, pubEp.episode.id))?.report.selection).toBeUndefined();
+  });
+
+  it("an invalid ask with nothing to play still saves no episode", async () => {
+    const cookie = await newSession();
+    const res = await send("mine", cookie, { letterId: "00000000-0000-4000-8000-000000000000" });
+    expect(res.status).toBe(409);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM episodes").first<{ n: number }>())!.n).toBe(0);
   });
 
   it("keeps a signed-in listener's dial from the request once the dial is awake, and only theirs", async () => {

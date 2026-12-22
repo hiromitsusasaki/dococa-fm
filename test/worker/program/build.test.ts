@@ -262,6 +262,76 @@ describe("buildEpisode", () => {
     expect(ep.verified).toBe(true);
   });
 
+  it("marks an episode whose requested letter took the first seat", async () => {
+    const f = await fixture();
+    const ep = await buildEpisode(keyless, env.DB, f.a, { size: 2, seed: "s", letterId: f.near.id });
+    expect(ep.segments[0]?.itemId).toBe(f.i0);
+    expect(texts(ep.segments[0]!.lines)).toContain(`letter:${f.near.id}`);
+    expect(ep.report).toMatchObject({ verbatim: true, sources: true, topical: true, pii: true });
+    expect(ep.report.selection).toEqual({ asked: true });
+  });
+
+  it("keeps the asked mark when a stored unit fails in the programme and fixed lines take over", async () => {
+    const f = await fixture();
+    const quote = "海の見える駅で聴いていました。";
+    const b = await createListener(env.DB);
+    await insertLetter(env.DB, letterDraft(f.i0, { kind: "reply", listenerId: b.id, radioName: "ゆう", place: "", parentLetterId: f.mine.id, body: quote, bodyJa: quote }));
+    await storeUnit(f.near.id, "近くの紹介です。", "海の見える駅で聴いていました、という方も。");
+    const ep = await buildEpisode(keyless, env.DB, f.a, { size: 1, seed: "s", letterId: f.near.id });
+    expect(ep.segments[0]!.lines.filter((l) => l.type === "dj").every((l) => l.type === "dj" && l.fixed === true)).toBe(true);
+    expect(ep.report.selection).toEqual({ asked: true });
+  });
+
+  it("does not mark an episode when the requested letter is gone from the final plan and another letter remains", async () => {
+    const f = await fixture();
+    const lone = (await insertItem(env.DB, itemDraft({ title: "消える曲" }))).id;
+    const other = await createListener(env.DB);
+    const asked = await insertLetter(env.DB, letterDraft(lone, { listenerId: other.id, body: "消える手紙", bodyJa: "消える手紙" }));
+    // The letter is public when it is asked for, then withdrawn before the programme loads it.
+    const withdrawOnRead = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") {
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === "function" ? v.bind(target) : v;
+        }
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          if (!sql.endsWith("WHERE letters.id = ?")) return stmt;
+          return new Proxy(stmt, {
+            get(t, p) {
+              if (p !== "bind") {
+                const v = Reflect.get(t, p, t);
+                return typeof v === "function" ? v.bind(t) : v;
+              }
+              return (...args: unknown[]) => {
+                const bound = t.bind(...args);
+                if (args[0] !== asked.id) return bound;
+                return new Proxy(bound, {
+                  get(bt, bp) {
+                    if (bp === "first") {
+                      return async (...a: unknown[]) => {
+                        const row = await (bt.first as (...x: unknown[]) => Promise<unknown>)(...a);
+                        await target.prepare("UPDATE letters SET status = 'withdrawn' WHERE id = ?").bind(asked.id).run();
+                        return row;
+                      };
+                    }
+                    const v = Reflect.get(bt, bp, bt);
+                    return typeof v === "function" ? v.bind(bt) : v;
+                  },
+                });
+              };
+            },
+          });
+        };
+      },
+    });
+    const ep = await buildEpisode(keyless, withdrawOnRead as D1Database, f.a, { size: 2, seed: "s", letterId: asked.id });
+    expect(ep.segments[0]?.itemId).not.toBe(lone);
+    expect(ep.segments.flatMap((s) => texts(s.lines)).some((t) => t.startsWith("letter:"))).toBe(true);
+    expect(ep.report.selection).toBeUndefined();
+    expect(ep.report).not.toHaveProperty("selection");
+  });
+
   it("reads a reply once when it is both a selected letter and a reaction in the same segment", async () => {
     const f = await fixture();
     // `mineReply` answers the listener's own letter on i0, so it airs as a reaction; selection must not read it again.
