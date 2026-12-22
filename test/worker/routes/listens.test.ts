@@ -1,12 +1,14 @@
 import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import app from "../../../src/worker/index";
 import { insertEpisode } from "../../../src/worker/db/episodes";
 import { insertItem } from "../../../src/worker/db/items";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { listHeardLetters } from "../../../src/worker/db/listens";
 import { createListener } from "../../../src/worker/db/listeners";
 import type { Letter, ScriptLine, Segment } from "../../../src/worker/types";
+import { countingD1 } from "../../helpers/d1-count";
 import { resetDb } from "../../helpers/db";
 import { itemDraft, letterDraft } from "../db/helpers";
 import { BASE, newSession } from "./helpers";
@@ -36,6 +38,22 @@ async function setup() {
 }
 
 describe("POST /listens", () => {
+  it("stays within the D1 statement budget when replacing a listen", async () => {
+    const { cookie, ep, la } = await setup();
+    const body = { episodeId: ep.id, letterId: la.id, segmentIndex: 0 };
+    expect((await post(cookie, body)).status).toBe(204);
+
+    const counted = countingD1(env.DB);
+    const response = await app.request(`${BASE}/listens`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }, { ...env, DB: counted.db });
+
+    expect(response.status).toBe(204);
+    expect(counted.count()).toBe(5);
+  });
+
   it("records a letter the episode reads and answers 204; a repeat updates, not duplicates", async () => {
     const { cookie, me, ep, la, lb } = await setup();
     expect((await post(cookie, { episodeId: ep.id, letterId: la.id, segmentIndex: 0 })).status).toBe(204);
