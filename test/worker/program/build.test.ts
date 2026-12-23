@@ -262,11 +262,14 @@ describe("buildEpisode", () => {
     expect(ep.verified).toBe(true);
   });
 
-  it("marks an episode whose requested letter took the first seat", async () => {
+  it("marks an episode whose requested letter took the first seat and speaks its verified unit", async () => {
     const f = await fixture();
+    await storeUnit(f.near.id, "近くの紹介です。", "近くの感想です。");
     const ep = await buildEpisode(keyless, env.DB, f.a, { size: 2, seed: "s", letterId: f.near.id });
     expect(ep.segments[0]?.itemId).toBe(f.i0);
     expect(texts(ep.segments[0]!.lines)).toContain(`letter:${f.near.id}`);
+    const unitTexts = ep.segments[0]!.lines.flatMap((l) => (l.type === "dj" && l.unit?.letterId === f.near.id ? [l.text] : []));
+    expect(unitTexts).toEqual(["近くの紹介です。", "近くの感想です。"]);
     expect(ep.report).toMatchObject({ verbatim: true, sources: true, topical: true, pii: true });
     expect(ep.report.selection).toEqual({ asked: true });
   });
