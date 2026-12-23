@@ -59,15 +59,23 @@ const LATEST_MINE_ITEMS = `SELECT json_extract(seg.value, '$.itemId') FROM
   WHERE json_extract(seg.value, '$.itemId') IS NOT NULL`;
 
 /**
- * Own items whose letter got a reaction from someone else since the listener last heard a letter on their own station
- * (what they heard, not what was made: an episode fetched ahead and dropped does not use the reaction up); none before
- * the first. The item of the latest episode is left out, so the episode fetched ahead does not repeat it.
+ * Own items whose letter got a reaction from someone else since the listener last heard a normal episode on their
+ * own station. The item of the latest episode is left out, so the episode fetched ahead does not repeat it.
  */
-export const ECHO_SQL = `SELECT DISTINCT r.item_id FROM letters r
+export const ECHO_SQL = `WITH heard_times AS (
+    SELECT s.heard_at FROM listens s JOIN episodes e ON e.id = s.episode_id
+    WHERE s.listener_id = ?1 AND e.listener_id = ?1 AND e.station = 'mine'
+      AND json_type(e.report, '$.selection.asked') IS NOT 'true'
+    UNION ALL
+    SELECT json_extract(e.report, '$.echoHeardAt') FROM episodes e
+    WHERE e.listener_id = ?1 AND e.station = 'mine'
+      AND json_type(e.report, '$.selection.asked') IS NOT 'true'
+  )
+  SELECT DISTINCT r.item_id FROM letters r
   JOIN letters p ON p.id = r.parent_letter_id
   WHERE p.listener_id = ?1 AND p.status = 'public' AND r.status = 'public' AND r.kind IN ('watashimo', 'reply')
     AND (r.listener_id IS NULL OR r.listener_id != ?1)
-    AND r.created_at > (SELECT MAX(s.heard_at) FROM listens s JOIN episodes e ON e.id = s.episode_id WHERE s.listener_id = ?1 AND e.station = 'mine')
+    AND r.created_at > (SELECT MAX(heard_at) FROM heard_times)
     AND r.item_id NOT IN (${LATEST_MINE_ITEMS})
   ORDER BY r.item_id`;
 

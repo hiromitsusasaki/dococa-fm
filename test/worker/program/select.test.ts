@@ -7,6 +7,7 @@ import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { createListener } from "../../../src/worker/db/listeners";
 import { recordListen } from "../../../src/worker/db/listens";
 import { seededRng, selectProgram, shuffle } from "../../../src/worker/program/select";
+import { ECHO_SQL } from "../../../src/worker/program/select-sql";
 import type { Letter, Listener } from "../../../src/worker/types";
 import { angled } from "../../helpers/ai";
 import { resetDb } from "../../helpers/db";
@@ -205,6 +206,65 @@ describe("selectProgram", () => {
   });
 
   describe("反響", () => {
+    const earlier = "2026-01-01T00:00:00.000Z";
+    const cutoff = "2026-01-02T00:00:00.000Z";
+    const after = "2026-01-03T00:00:00.000Z";
+
+    async function reactionItem(f: Fixture, at: string) {
+      const item = await insertItem(env.DB, itemDraft({ title: "echo" }));
+      const parent = await insertLetter(env.DB, letterDraft(item.id, { listenerId: f.a.id }));
+      const reaction = await insertLetter(env.DB, letterDraft(item.id, { kind: "reply", listenerId: f.b.id, parentLetterId: parent.id }));
+      await env.DB.prepare("UPDATE letters SET created_at = ? WHERE id = ?").bind(at, reaction.id).run();
+      return item.id;
+    }
+
+    it.each([
+      { name: "a legacy listen only", heard: cutoff, saved: undefined },
+      { name: "a saved time only", heard: undefined, saved: cutoff },
+      { name: "the newer listen", heard: cutoff, saved: earlier },
+      { name: "the newer saved time", heard: earlier, saved: cutoff },
+      { name: "neither time", heard: undefined, saved: undefined },
+    ])("uses $name as the echo cutoff", async ({ heard, saved }) => {
+      const f = await buildFixture();
+      if (heard) await heardAt(f, heard);
+      await insertEpisode(env.DB, {
+        listenerId: f.a.id, station: "mine", segments: [], verified: true,
+        report: { ...REPORT, echoHeardAt: saved }, createdAt: after,
+      });
+      await env.DB.prepare("UPDATE letters SET created_at = ? WHERE id = ?").bind(earlier, f.letters.watashimo[0]!).run();
+      await reactionItem(f, cutoff);
+      const newer = await reactionItem(f, after);
+      const { results } = await env.DB.prepare(ECHO_SQL).bind(f.a.id).all<{ item_id: string }>();
+      expect(results.map((r) => r.item_id)).toEqual(heard || saved ? [newer] : []);
+    });
+
+    it.each([
+      { name: "another station", station: "world", report: REPORT },
+      { name: "a requested episode", station: "mine", report: { ...REPORT, selection: { asked: true as const } } },
+    ])("keeps the echo after the same letter is heard on $name", async ({ station, report }) => {
+      const f = await buildFixture();
+      const letterId = f.letters.i0Letters[0]!.id;
+      const normal = await episodeOf(f.a.id, earlier);
+      await recordListen(env.DB, { listenerId: f.a.id, episodeId: normal.id, letterId, segmentIndex: 0, heardAt: earlier });
+      const next = await insertEpisode(env.DB, {
+        listenerId: f.a.id, station, segments: [], verified: true, createdAt: after, report,
+      });
+      await recordListen(env.DB, { listenerId: f.a.id, episodeId: next.id, letterId, segmentIndex: 0, heardAt: after });
+      await env.DB.prepare("UPDATE letters SET created_at = ? WHERE id = ?").bind(earlier, f.letters.watashimo[0]!).run();
+      const itemId = await reactionItem(f, cutoff);
+      const plan = await selectProgram(env.DB, f.a, { size: 1, seed: "s", dial: 0 });
+      expect(plan[0]?.itemId).toBe(itemId);
+    });
+
+    it("ignores an other-station listen and an unplayed episode without a normal mine listen", async () => {
+      const f = await buildFixture();
+      await heardAt(f, earlier, "world");
+      await episodeOf(f.a.id, cutoff);
+      const itemId = await reactionItem(f, after);
+      const plan = await selectProgram(env.DB, f.a, { size: 1, seed: "s", dial: 0 });
+      expect(plan.map((s) => s.itemId)).not.toContain(itemId);
+    });
+
     const addOwnLetterWithReaction = async (f: Fixture, heard: string) => {
       const x = await insertItem(env.DB, itemDraft({ title: "echo" }));
       const mine = await insertLetter(env.DB, letterDraft(x.id, { listenerId: f.a.id, body: "A on echo" }));
