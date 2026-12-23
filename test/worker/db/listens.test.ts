@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { insertEpisode } from "../../../src/worker/db/episodes";
+import { getEpisode, insertEpisode } from "../../../src/worker/db/episodes";
 import { insertItem } from "../../../src/worker/db/items";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { listHeardLetters, recordListen } from "../../../src/worker/db/listens";
@@ -10,10 +10,81 @@ import { itemDraft, letterDraft } from "./helpers";
 
 const report = { verbatim: true, sources: true, topical: true, pii: true, details: [] };
 const episodeOf = (listenerId: string) => insertEpisode(env.DB, { listenerId, segments: [], verified: true, report });
+const askedReport = { ...report, selection: { asked: true as const } };
+const oldTime = "2026-11-01T00:00:00.000Z";
+const newTime = "2026-11-02T00:00:00.000Z";
+
+async function setupListen() {
+  const me = await createListener(env.DB);
+  const item = await insertItem(env.DB, itemDraft());
+  const letter = await insertLetter(env.DB, letterDraft(item.id));
+  return { listenerId: me.id, letterId: letter.id };
+}
 
 beforeEach(() => resetDb(env.DB));
 
 describe("recordListen", () => {
+  it.each(["a requested episode", "another station", "the same episode"] as const)("preserves a regular listen when replaced by a listen on %s", async (destination) => {
+    const listen = await setupListen();
+    const old = await episodeOf(listen.listenerId);
+    const next = destination === "the same episode" ? old : await insertEpisode(env.DB, {
+      listenerId: listen.listenerId,
+      segments: [],
+      verified: true,
+      station: destination === "another station" ? "s:other" : "mine",
+      report: destination === "a requested episode" ? askedReport : report,
+    });
+
+    await recordListen(env.DB, { ...listen, episodeId: old.id, segmentIndex: 0, heardAt: oldTime });
+    expect((await getEpisode(env.DB, old.id))?.report).toEqual(report);
+    await recordListen(env.DB, { ...listen, episodeId: next.id, segmentIndex: 2, heardAt: newTime });
+
+    expect((await getEpisode(env.DB, old.id))?.report).toEqual({ ...report, echoHeardAt: oldTime });
+    expect(await listHeardLetters(env.DB, listen.listenerId)).toMatchObject([
+      { episodeId: next.id, segmentIndex: 2, heardAt: newTime },
+    ]);
+  });
+
+  it("advances the saved time on replay and keeps it through an older retry", async () => {
+    const listen = await setupListen();
+    const episode = await episodeOf(listen.listenerId);
+    const replay = { ...listen, episodeId: episode.id, segmentIndex: 0 };
+    await recordListen(env.DB, { ...replay, heardAt: oldTime });
+    await recordListen(env.DB, { ...replay, heardAt: newTime });
+    await recordListen(env.DB, { ...replay, heardAt: oldTime });
+    expect((await getEpisode(env.DB, episode.id))?.report).toEqual({ ...report, echoHeardAt: newTime });
+    await recordListen(env.DB, { ...replay, heardAt: oldTime });
+    expect((await getEpisode(env.DB, episode.id))?.report).toEqual({ ...report, echoHeardAt: newTime });
+  });
+
+  it.each(["requested", "another station", "another listener"] as const)("skips saving the old time for %s", async (source) => {
+    const listen = await setupListen();
+    const old = await insertEpisode(env.DB, {
+      listenerId: source === "another listener" ? (await createListener(env.DB)).id : listen.listenerId,
+      segments: [],
+      verified: true,
+      station: source === "another station" ? "s:other" : "mine",
+      report: source === "requested" ? askedReport : report,
+    });
+    const next = await episodeOf(listen.listenerId);
+    await recordListen(env.DB, { ...listen, episodeId: old.id, segmentIndex: 0, heardAt: oldTime });
+    await recordListen(env.DB, { ...listen, episodeId: next.id, segmentIndex: 1, heardAt: newTime });
+    expect((await getEpisode(env.DB, old.id))?.report).toEqual(old.report);
+  });
+
+  it("leaves the old history and report intact when the replacement violates a foreign key", async () => {
+    const listen = await setupListen();
+    const old = await episodeOf(listen.listenerId);
+    await recordListen(env.DB, { ...listen, episodeId: old.id, segmentIndex: 0, heardAt: oldTime });
+    const before = await listHeardLetters(env.DB, listen.listenerId);
+
+    await expect(recordListen(env.DB, { ...listen, episodeId: "missing", segmentIndex: 2, heardAt: newTime }))
+      .rejects.toThrow(/FOREIGN KEY constraint failed/);
+
+    expect(await listHeardLetters(env.DB, listen.listenerId)).toEqual(before);
+    expect((await getEpisode(env.DB, old.id))?.report).toEqual(old.report);
+  });
+
   it("keeps one row per listener and letter, updating the episode, segment and time", async () => {
     const me = await createListener(env.DB);
     const a = await insertItem(env.DB, itemDraft());

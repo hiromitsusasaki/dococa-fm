@@ -18,10 +18,20 @@ export async function recordListen(
   db: D1Database,
   r: { listenerId: string; episodeId: string; letterId: string; segmentIndex: number; heardAt?: string },
 ): Promise<void> {
-  await db
-    .prepare("INSERT OR REPLACE INTO listens (listener_id, episode_id, letter_id, segment_index, heard_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(r.listenerId, r.episodeId, r.letterId, r.segmentIndex, r.heardAt ?? new Date().toISOString())
-    .run();
+  await db.batch([
+    db.prepare(
+      `UPDATE episodes
+       SET report = json_set(report, '$.echoHeardAt',
+         max(s.heard_at, coalesce(json_extract(report, '$.echoHeardAt'), s.heard_at)))
+       FROM listens AS s
+       WHERE s.listener_id = ? AND s.letter_id = ?
+         AND episodes.id = s.episode_id AND episodes.listener_id = s.listener_id
+         AND episodes.station = 'mine'
+         AND json_type(report, '$.selection.asked') IS NOT 'true'`,
+    ).bind(r.listenerId, r.letterId),
+    db.prepare("INSERT OR REPLACE INTO listens (listener_id, episode_id, letter_id, segment_index, heard_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(r.listenerId, r.episodeId, r.letterId, r.segmentIndex, r.heardAt ?? new Date().toISOString()),
+  ]);
 }
 
 /** The letters the listener heard, newest first. A letter that is no longer public, or a 一言 whose letter is not, is left out before the limit applies. */
