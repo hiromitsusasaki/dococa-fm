@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getItem, insertItem, setItemReading } from "../../../src/worker/db/items";
+import { getItem, insertItem, insertItems, setItemReading } from "../../../src/worker/db/items";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { createListener } from "../../../src/worker/db/listeners";
 import type { Env } from "../../../src/worker/env";
@@ -230,6 +230,89 @@ describe("a bridge naming the listener's own work", () => {
     expect((await farBridges(keyed, counted.db, f.a, [f.next.id], items, f.letters, "ja")).size).toBe(0);
     expect(create).not.toHaveBeenCalled();
     expect(counted.count()).toBe(2);
+  });
+});
+
+const GOOD_LINE = "人気の『夜の窓』とは少し違う一冊です。";
+const BAD_LINE = "『青い海』は人気です。";
+
+/**
+ * Listener A wrote about 「夜の窓」(creator 「人気」) and 「青い海」 (creator 「誰か」). Two far works come next, with
+ * fixed ids so the stored rows come back in a known order.
+ */
+async function twoOwnWorksFixture(): Promise<{
+  a: Listener;
+  popular: Item;
+  blue: Item;
+  next1: Item;
+  next2: Item;
+  letter1: Letter;
+  letter2: Letter;
+  items: Map<string, Item>;
+  letters: Map<string, Letter>;
+}> {
+  const a = await createListener(env.DB);
+  const c = await createListener(env.DB);
+  const popular = await insertItem(env.DB, itemDraft({ title: "夜の窓", creator: "人気" }));
+  const blue = await insertItem(env.DB, itemDraft({ title: "青い海", creator: "誰か" }));
+  await insertLetter(env.DB, letterDraft(popular.id, { listenerId: a.id, body: "夜の窓が好きです。", bodyJa: "夜の窓が好きです。" }));
+  await insertLetter(env.DB, letterDraft(blue.id, { listenerId: a.id, body: "青い海が好きです。", bodyJa: "青い海が好きです。" }));
+  const now = new Date().toISOString();
+  const [next1, next2] = [
+    { id: "far-a", ...itemDraft({ title: "遠い海", creator: "誰か", kind: "book" }), createdAt: now },
+    { id: "far-b", ...itemDraft({ title: "別の島", creator: "誰か", kind: "book" }), createdAt: now },
+  ] as Item[];
+  await insertItems(env.DB, [next1!, next2!]);
+  const letter1 = await insertLetter(env.DB, letterDraft(next1!.id, { listenerId: c.id, radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+  const letter2 = await insertLetter(env.DB, letterDraft(next2!.id, { listenerId: c.id, radioName: "そら", place: "熊本", body: "海の見える本です。", bodyJa: "海の見える本です。" }));
+  return {
+    a,
+    popular,
+    blue,
+    next1: next1!,
+    next2: next2!,
+    letter1,
+    letter2,
+    items: new Map([[next1!.id, next1!], [next2!.id, next2!]]),
+    letters: new Map([[letter1.id, letter1], [letter2.id, letter2]]),
+  };
+}
+
+describe("several bridges in one programme", () => {
+  it("does not let the work one bridge names mask 人気 in a newly written bridge", async () => {
+    const f = await twoOwnWorksFixture();
+    create.mockImplementation(async (req: any) => {
+      const prompt = String(req.messages[0].content);
+      if (prompt.includes("題名: 遠い海")) return reply(GOOD_LINE);
+      // Wait until the first bridge is stored, as if its write finished first.
+      for (let i = 0; i < 200; i++) {
+        const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM bridges").first<{ n: number }>();
+        if ((row?.n ?? 0) > 0) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return reply(BAD_LINE);
+    });
+    const bridges = await farBridges(keyed, env.DB, f.a, [f.next1.id, f.next2.id], f.items, f.letters, "ja");
+    expect(bridges.get(f.next1.id)?.text).toBe(GOOD_LINE);
+    expect(bridges.has(f.next2.id)).toBe(false);
+    // The accepted work is still supplied for the programme's own check.
+    expect(f.items.has(f.popular.id)).toBe(true);
+    const rows = await env.DB.prepare("SELECT item_id FROM bridges").all<{ item_id: string }>();
+    expect(rows.results.map((r) => r.item_id)).toEqual([f.next1.id]);
+  });
+
+  it("does not let the work one stored bridge names mask 人気 in another stored bridge", async () => {
+    const f = await twoOwnWorksFixture();
+    const insert = (itemId: string, text: string, namedItemId: string, createdAt: string) =>
+      env.DB.prepare("INSERT INTO bridges (listener_id, item_id, lang, text, spoken, named_item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(f.a.id, itemId, "ja", text, null, namedItemId, createdAt)
+        .run();
+    await insert(f.next1.id, GOOD_LINE, f.popular.id, "2026-01-01T00:00:00.000Z");
+    await insert(f.next2.id, BAD_LINE, f.blue.id, "2026-01-02T00:00:00.000Z");
+    const bridges = await farBridges(keyed, env.DB, f.a, [f.next1.id, f.next2.id], f.items, f.letters, "ja");
+    expect(bridges.get(f.next1.id)?.text).toBe(GOOD_LINE);
+    expect(bridges.has(f.next2.id)).toBe(false);
+    expect(create).not.toHaveBeenCalled();
   });
 });
 

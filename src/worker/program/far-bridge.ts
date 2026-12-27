@@ -158,6 +158,14 @@ export async function farBridges(
   const ids = [...new Set(farIds)].filter((id) => items.has(id));
   // Without Claude every far work keeps the fixed line, stored bridges too: no statement is spent.
   if (ids.length === 0 || !hasClaude(env)) return out;
+  // Each line is checked against the programme's original works plus only the work that line names: an accepted
+  // bridge's named work must not mask another bridge's talk. Accepted works are collected apart and added to
+  // `items` for the programme's own check.
+  const base = new Map(items);
+  const accepted = new Map<string, Item>();
+  const settle = () => {
+    for (const [id, work] of accepted) items.set(id, work);
+  };
   try {
     const stored = await getBridges(db, listener.id, ids, lang);
     // A line whose named work is no longer one of the listener's is written again.
@@ -165,8 +173,8 @@ export async function farBridges(
     for (const [id, b] of stored) {
       const named = b.namedItemId === null ? undefined : still.get(b.namedItemId);
       if (!named) stored.delete(id);
-      else if (passes(b, items.get(id)!, letters, withNamedWork(items, named), listener, lang)) {
-        items.set(named.id, named);
+      else if (passes(b, items.get(id)!, letters, withNamedWork(base, named), listener, lang)) {
+        accepted.set(named.id, named);
         out.set(id, farBridgeLine(b));
       }
     }
@@ -181,7 +189,7 @@ export async function farBridges(
     }
     await Promise.all(
       missing.map(async (id) => {
-        const next = items.get(id)!;
+        const next = base.get(id)!;
         const own = works.filter((w) => w.id !== id).slice(0, OWN_WORKS);
         if (own.length === 0) return;
         const written = await writeBridge(env, own, next, lang);
@@ -189,15 +197,17 @@ export async function farBridges(
         const { text, named } = written;
         const spoken = lang === "ja" ? applyReadings(text, [...own.flatMap(itemReadings), ...itemReadings(next)]) : text;
         const b: StoredBridge = { text, spoken: spoken !== text ? spoken : null, namedItemId: named.id };
-        if (!passes(b, next, letters, withNamedWork(items, named), listener, lang)) return;
-        items.set(named.id, named);
+        if (!passes(b, next, letters, withNamedWork(base, named), listener, lang)) return;
         await insertBridge(db, listener.id, id, lang, b);
+        accepted.set(named.id, named);
         out.set(id, farBridgeLine(b));
       }),
     );
   } catch (e) {
     // The name only: a D1 error message can quote the bound values.
     console.warn("[dococa] far bridges unavailable", e instanceof Error ? e.name : "unknown error");
+  } finally {
+    settle();
   }
   return out;
 }
