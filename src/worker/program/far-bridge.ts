@@ -97,10 +97,17 @@ export const farBridgeLine = (b: StoredBridge): DjLine => ({
   bridge: "bridge.far",
 });
 
+/** `items` plus the listener's work the line names, so that work's title and creator are masked like the programme's. */
+function withNamedWork(items: ReadonlyMap<string, Item>, named: Item): Map<string, Item> {
+  const seen = new Map(items);
+  seen.set(named.id, named);
+  return seen;
+}
+
 /**
- * Whether the bridge passes `verifyEpisode` alone before `next`, against the programme's letters and works. Alone it
- * is held tighter than in the programme (no letter in its segment, no letter's year), so a bridge that passes here
- * never fails the programme it airs in.
+ * Whether the bridge passes `verifyEpisode` alone before `next`, against the programme's letters and works, including
+ * the listener's work the line names (`withNamedWork`). Alone it is held tighter than in the programme (no letter in its
+ * segment, no letter's year), so a bridge that passes here never fails the programme it airs in.
  */
 function passes(b: StoredBridge, next: Item, letters: ReadonlyMap<string, Letter>, items: ReadonlyMap<string, Item>, listener: Pick<Listener, "id" | "mcpToken">, lang: Lang): boolean {
   const r = verifyEpisode([{ itemId: next.id, slot: "far", lines: [farBridgeLine(b)] }], letters, listener, items, lang);
@@ -135,14 +142,15 @@ async function writeBridge(env: Env, own: readonly Item[], next: Item, lang: Lan
  * the map keeps the fixed `bridge.far`, as every work does when Claude is unavailable. A stored bridge (per listener, work and language) is reused while the work it names is still the listener's; else, when the
  * listener has an own voice (`OWN_VOICES_SQL`), Claude is reachable and today's bridges are under `BRIDGE_DAILY_LIMIT`,
  * one is written from up to three of the listener's works (title, creator, kind; never a letter) and the next work,
- * with the works' readings in `spoken` (Japanese), verified, and stored. Never throws: any failure is the fixed line.
+ * with the works' readings in `spoken` (Japanese), verified, and stored. A line that passes adds the work it names to
+ * `items`, so the programme's later check masks that title and creator too. Never throws: any failure is the fixed line.
  */
 export async function farBridges(
   env: Env,
   db: D1Database,
   listener: Pick<Listener, "id" | "mcpToken">,
   farIds: readonly string[],
-  items: ReadonlyMap<string, Item>,
+  items: Map<string, Item>,
   letters: ReadonlyMap<string, Letter>,
   lang: Lang,
 ): Promise<Map<string, DjLine>> {
@@ -155,8 +163,12 @@ export async function farBridges(
     // A line whose named work is no longer one of the listener's is written again.
     const still = await ownWorksAmong(db, listener.id, [...stored.values()].flatMap((b) => (b.namedItemId ? [b.namedItemId] : [])));
     for (const [id, b] of stored) {
-      if (b.namedItemId === null || !still.has(b.namedItemId)) stored.delete(id);
-      else if (passes(b, items.get(id)!, letters, items, listener, lang)) out.set(id, farBridgeLine(b));
+      const named = b.namedItemId === null ? undefined : still.get(b.namedItemId);
+      if (!named) stored.delete(id);
+      else if (passes(b, items.get(id)!, letters, withNamedWork(items, named), listener, lang)) {
+        items.set(named.id, named);
+        out.set(id, farBridgeLine(b));
+      }
     }
     const missing = ids.filter((id) => !stored.has(id));
     if (missing.length === 0) return out;
@@ -177,7 +189,8 @@ export async function farBridges(
         const { text, named } = written;
         const spoken = lang === "ja" ? applyReadings(text, [...own.flatMap(itemReadings), ...itemReadings(next)]) : text;
         const b: StoredBridge = { text, spoken: spoken !== text ? spoken : null, namedItemId: named.id };
-        if (!passes(b, next, letters, items, listener, lang)) return;
+        if (!passes(b, next, letters, withNamedWork(items, named), listener, lang)) return;
+        items.set(named.id, named);
         await insertBridge(db, listener.id, id, lang, b);
         out.set(id, farBridgeLine(b));
       }),

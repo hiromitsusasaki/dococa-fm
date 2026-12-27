@@ -343,6 +343,42 @@ describe("buildEpisode", () => {
     expect(ownSaid.some((x) => x.endsWith("から一言が届いています"))).toBe(false);
   });
 
+  /** Two far works, and a work only the listener wrote about, so the programme never airs 「人気者」 itself. */
+  async function farOfAPopularWork(): Promise<{ a: Listener; popularId: string }> {
+    const a = await createListener(env.DB);
+    const popular = await insertItem(env.DB, itemDraft({ title: "人気者", creator: "人気バンド" }));
+    await insertLetter(env.DB, letterDraft(popular.id, { listenerId: a.id, body: "この曲が好きです。", bodyJa: "この曲が好きです。" }));
+    const c = await createListener(env.DB);
+    for (const title of ["遠い海", "別の島"]) {
+      const it = await insertItem(env.DB, itemDraft({ title, creator: "誰か", kind: "book" }));
+      const letter = await insertLetter(env.DB, letterDraft(it.id, { listenerId: c.id, radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+      await storeUnit(letter.id, "静かな一冊です。", "いいお便りでした。");
+    }
+    return { a, popularId: popular.id };
+  }
+
+  it("verifies a programme whose far bridge names the listener's work 「人気者」", async () => {
+    const { a, popularId } = await farOfAPopularWork();
+    create.mockReturnValue(toolUse("write_bridge", { line: "人気バンドの『人気者』とは少し違う一冊です。" }));
+    const ep = await buildEpisode(keyed, env.DB, a, { size: 2, seed: "s", dial: 0 });
+    expect(ep.verified).toBe(true);
+    expect(ep.report.details).toEqual([]);
+    expect(ep.segments.map((s) => s.itemId)).not.toContain(popularId);
+    expect(djTexts(ep.segments.flatMap((s) => s.lines))).toContain("人気バンドの『人気者』とは少し違う一冊です。");
+  });
+
+  it("airs the fixed far bridge when the written line says 人気 outside that title", async () => {
+    const { a, popularId } = await farOfAPopularWork();
+    create.mockReturnValue(toolUse("write_bridge", { line: "人気バンドの『人気者』は人気です。" }));
+    const ep = await buildEpisode(keyed, env.DB, a, { size: 2, seed: "s", dial: 0 });
+    expect(ep.verified).toBe(true);
+    expect(ep.report.details).toEqual([]);
+    expect(ep.segments.map((s) => s.itemId)).not.toContain(popularId);
+    const said = djTexts(ep.segments.flatMap((s) => s.lines));
+    expect(said).toContain("次は、少し遠くからのお便りです。");
+    expect(said.some((text) => text.includes("人気"))).toBe(false);
+  });
+
   it("a public station bridges its later segments with the neutral next line", async () => {
     const owner = await createListener(env.DB);
     const guest = await createListener(env.DB);

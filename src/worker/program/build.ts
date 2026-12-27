@@ -107,6 +107,7 @@ export async function buildEpisode(
   const station = opts.station?.kind ?? "mine";
   const opens = opts.first ?? true;
   // On the listener's own radio, a far work after the first is bridged by a line written for them (else the fixed one).
+  // A line that passes adds the listener's work it names to `items`, so the check below masks that title and creator.
   const [units, bridges] = await Promise.all([
     readLetters.length > 0 ? ensureUnits(env, db, readLetters, items, lang) : Promise.resolve(new Map<string, Unit>()),
     farBridges(env, db, listener, farBridgeIds(plan, station, opens), items, letters, lang),
