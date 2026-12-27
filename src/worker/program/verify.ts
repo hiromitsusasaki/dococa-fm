@@ -12,10 +12,13 @@ import { ANNOUNCE_EN, maskDataYearsEn, MEASURE_EN, PLAYBACK_EN, TOPICAL_EN, YEAR
  * 「百人一首」「二人の時間」「世界のどこかの一通を」 stay. 回 counts only as 回再生.
  * Works count too (曲/作品/冊/本/枚/話), from two up: 「静かな一曲」「1本の映画」 name one work, they do not count.
  * Letters count from two with の after them: 「二通のお便り」 counts, 「一通の」 does not.
- * Checked after titles and creators are masked, so a title such as 「千本桜」 is not a count.
+ * Popularity counts too: 人気 (not 一人気まま, 恋人気分, 本人気づかず, 職人気質, お気に入り, 人気のない, 大人気ない;
+ * 大人気 does), いいね (not いいねいろ), フォロワー, 多くの／たくさんの／沢山の／大勢の + 人・方・ファン・リスナー
+ * (not 多くの人生, 多くの方向), 大ヒット, ヒット曲, ヒット作, ベストセラー.
+ * Checked after titles, creators and their Japanese readings are masked, so 「千本桜」 or a reading 「フォロワーズ」 is not talk.
  */
 const MEASURE =
-  /[二三四五六七八九十百千万]+通(?=の)|[0-9]+\s*(?:人|名|通|件|位)|[一二三四五六七八九十百千万]+(?:人|名|通|件)(?=の方|から|も|が|に|届|ほど|目)|何(?:人|名|通|件|曲|作品|冊|本|枚)も|回再生|第[0-9一二三四五六七八九十]+位|ランキング|一致率|再生回数|(?<![0-9])(?!1\s*(?:曲|作品|冊|本|枚|話))[0-9]+\s*(?:曲|作品|冊|本|枚|話)|(?<![一二三四五六七八九十百千万])(?!一(?:曲|作品|冊|本|枚|話))[一二三四五六七八九十百千万]+(?:曲|作品|冊|本|枚|話)/u;
+  /[二三四五六七八九十百千万]+通(?=の)|[0-9]+\s*(?:人|名|通|件|位)|[一二三四五六七八九十百千万]+(?:人|名|通|件)(?=の方|から|も|が|に|届|ほど|目)|何(?:人|名|通|件|曲|作品|冊|本|枚)も|回再生|第[0-9一二三四五六七八九十]+位|ランキング|一致率|再生回数|(?<![0-9])(?!1\s*(?:曲|作品|冊|本|枚|話))[0-9]+\s*(?:曲|作品|冊|本|枚|話)|(?<![一二三四五六七八九十百千万])(?!一(?:曲|作品|冊|本|枚|話))[一二三四五六七八九十百千万]+(?:曲|作品|冊|本|枚|話)|(?<![一二三恋本職旅詩他友主隣]|大(?=人気(?:ない|なく|なさ|なか)))人気(?!質|まま|づ|に入|の(?:ない|無い|なく|まばら|少ない))|いいね(?!いろ)|フォロワー|(?:多く|たくさん|沢山|大勢)の(?:人(?!生)|方(?!向)|ファン|リスナー)|大ヒット|ヒット曲|ヒット作|ベストセラー/u;
 /** Nothing is played on this radio: the DJ introduces and reads, never invites the listener to listen or watch. */
 const PLAYBACK =
   /(?<!語り|問い|呼び|話し|働き|追い|声を|心に|気に|手間を|時間を|鍵を|電話を|見|出|仕|押し|腰|(?:迷惑|心配|手間|電話|時間)をお)かけ(?:ます|ましょう|します|しましょう|る|てみ|てください)|(?<!涙を|汗を|水に|聞き)流し(?:て(?:み)?)?(?:ます|ましょう)|再生(?:します|しましょう|してみ|してください)|お聴きください|お聞きください|聴いて(?:みて)?ください|観て(?:みて)?ください|お楽しみください|どうぞ(?!よろしく)|(?:聴き|聞き|観|見)ましょう|(?:聴いて|聞いて|観て|見て)(?:みて)?(?:ね|ほしい|みましょう)/u;
@@ -129,12 +132,17 @@ function onlyReadings(text: string, spoken: string): boolean {
 }
 
 /**
- * Lower-cases, then replaces every title and creator with one sentinel code point, in letters and dj
- * lines alike: the DJ may name the work in any case, but a name cannot pad a window, and a copied
- * sentence still matches around it. Used for the quote check only.
+ * Lower-cases, then replaces every title, creator and Japanese reading of them with one sentinel, in letters
+ * and dj lines alike: the DJ may name the work in any case, but a name cannot pad a window, and a copied
+ * sentence still matches around it. Talk checks and the quote check both see this, so a reading such as
+ * 「フォロワーズ」 is the work's name, not talk.
  */
 function maskNames(items: ReadonlyMap<string, Item>): (text: string) => string {
-  const names = [...new Set([...items.values()].flatMap((i) => [norm(i.title).trim().toLowerCase(), norm(i.creator).trim().toLowerCase()]))]
+  const names = [
+    ...new Set(
+      [...items.values()].flatMap((i) => [i.title, i.creator, i.readingJa?.title ?? "", i.readingJa?.creator ?? ""].map((n) => norm(n).trim().toLowerCase())),
+    ),
+  ]
     .filter((n) => n !== "")
     .sort((a, b) => b.length - a.length);
   if (names.length === 0) return (text) => text.toLowerCase();
@@ -168,15 +176,15 @@ function senderTerms(l: Letter): string[] {
 /**
  * Deterministic checks on a composed episode; nothing here asks a model. The mechanical guarantee is that
  * every letter is read verbatim from the database and that no dj line shares 10 consecutive code points
- * with any letter, after work titles and creators collapse to one sentinel each; a paraphrase by the DJ is
+ * with any letter, after work titles, creators and their Japanese readings collapse to one sentinel each; a paraphrase by the DJ is
  * not detectable here and is left to the prompt and the eval. Every dj check runs on normalised text (NFKC,
  * no format characters, collapsed spaces). Lines marked `fixed` are our templates filled with names, places
  * and sources that are shown on screen anyway, so they get only the account and quote checks, and the quote
  * check sees only the filled-in values, never the template wording.
  * A Japanese dj line's `spoken` (names replaced by katakana readings) gets every check its `text` gets, and must be
  * that text with names swapped for katakana and nothing else (`reading:`); an English line never has one. On a fixed
- * line (the lead, the hand-over) the katakana the readings added are also held to the talk rules (topical, counts,
- * playback, PII), since they are the model's words; a failure there reads like one in the talk and is retried.
+ * line (the lead, the hand-over) the katakana a reading added is held to the talk rules (topical, counts,
+ * playback, PII), except the work's own title and creator readings, which are masked with the names; a failure there reads like one in the talk and is retried.
  * A detail reads `{check}: segment {i} line {j}: {term}` and never carries the dj line itself.
  */
 export function verifyEpisode(
@@ -251,7 +259,7 @@ export function verifyEpisode(
       const check = (said: string, isSpoken: boolean, fixed: boolean) => {
         const text = norm(said);
         if (!fixed) {
-          // Titles and creators are data, not talk: 「今夜はブギー・バック」 or 「千本桜」 may be named.
+          // Titles, creators and their Japanese readings are data, not talk: 「今夜はブギー・バック」 or 「千本桜」 may be named.
           const talk = mask(text);
           const dated = rules.maskYears(talk, years);
           const day = dated.match(rules.topical) ?? (rules.year ? dated.match(rules.year) : null);

@@ -5,7 +5,7 @@ import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { createListener } from "../../../src/worker/db/listeners";
 import type { Env } from "../../../src/worker/env";
 import { composeEpisode } from "../../../src/worker/program/compose";
-import { farBridgeIds, farBridges, withFarBridges } from "../../../src/worker/program/far-bridge";
+import { BRIDGE_SYSTEM, farBridgeIds, farBridges, withFarBridges } from "../../../src/worker/program/far-bridge";
 import { verifyEpisode } from "../../../src/worker/program/verify";
 import type { Item, Letter, Listener } from "../../../src/worker/types";
 import { expectInstructedTool, stubAnthropic, toolUse } from "../../helpers/anthropic";
@@ -36,6 +36,13 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("bridge instructions", () => {
+  it("tells the DJ, in both languages, not to mention popularity", () => {
+    expect(BRIDGE_SYSTEM.ja).toContain("人気や反響の多さを言わない。");
+    expect(BRIDGE_SYSTEM.en).toContain("Do not mention popularity or the size of the response.");
+  });
 });
 
 describe("farBridges", () => {

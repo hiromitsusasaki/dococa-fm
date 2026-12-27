@@ -285,6 +285,8 @@ describe("prepareBatch", () => {
     expect(r).toMatchObject({ units: 0, failed: 0, remaining: { units: { ja: 0, en: 0 }, audio: { ja: 0, en: 2 } } });
   });
 
+  // The three misses each wait out the client's two retries (about 0.5s, then 1s). The default 5s is already
+  // the whole of that wait, so a busy run crosses it.
   it("goes on to newer letters when the oldest one cannot get a unit, and stops only after three misses in a row", async () => {
     const { letters } = await seed(2);
     await env.DB.prepare("UPDATE letters SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?").bind(letters[0]!.id).run();
@@ -302,7 +304,7 @@ describe("prepareBatch", () => {
     // The outage counter is shared: after three misses in ja, en is not tried either.
     expect(out).toMatchObject({ units: 0, failed: 3, remaining: { units: { ja: 5, en: 5 } } });
     expect(many.letters).toHaveLength(5);
-  });
+  }, 15_000);
 
   it("counts a letter whose run throws toward the outage stop, like one that gets no unit", async () => {
     await seed(5);

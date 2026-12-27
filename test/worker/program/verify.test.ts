@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { t } from "../../../src/worker/i18n/t";
+import { leadLine } from "../../../src/worker/program/compose";
 import { verifyEpisode } from "../../../src/worker/program/verify";
 import type { ScriptLine, Segment } from "../../../src/worker/types";
 import { byId, item, letter, listener } from "./fixtures";
@@ -551,5 +552,61 @@ describe("verifyEpisode spoken lines", () => {
 
   it("fails a spoken text on an English line", () => {
     expect(run(dj("A bright PSY song.", "A bright サイ song."), "en").details).toContain("reading: segment 1 line 2: the voice says more than the line's names");
+  });
+});
+
+describe("popularity is a measure", () => {
+  const measured = (text: string) => verifyEpisode(episode(dj(text), read(plain)), letters, me).details.filter((d) => d.startsWith("measure:"));
+
+  it.each([
+    "人気の一曲です。",
+    "大人気の一曲です。",
+    "いいねと言いたくなる夜です。",
+    "フォロワーの話はしません。",
+    "多くの人が残した一曲です。",
+    "大ヒットの曲です。",
+    "ヒット曲を紹介します。",
+    "ヒット作の話です。",
+    "ベストセラーの話です。",
+    "たくさんのファンがいます。",
+    "沢山の方が聴いています。",
+    "大勢のリスナーが残しました。",
+  ])("%s fails with measure:", (text) => {
+    expect(measured(text).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    "一人気ままに歩く夜の曲です。",
+    "恋人気分の歌です。",
+    "本人気づかず過ぎた夜です。",
+    "職人気質の録音です。",
+    "人気のない夜道の歌です。",
+    "大人気ない終わり方です。",
+    "多くの人生を映す歌です。",
+    "お気に入りの一曲です。",
+    "いいねいろの空の歌です。",
+    "ヒットする音が好きです。",
+    "多くの方向から聴こえます。",
+  ])("passes %s", (text) => {
+    expect(verifyEpisode(episode(dj(text), read(plain)), letters, me).details).toEqual([]);
+  });
+
+  it("does not measure the same words in a letter, a title or a creator", () => {
+    const loved = letter({ id: "a", body: "人気です。", bodyJa: "人気です。いいね。フォロワーが多く、ベストセラーです。多くの人が聴きます。" });
+    const work = item({ id: "i1", title: "大人気の歌", creator: "フォロワー" });
+    const r = verifyEpisode([{ itemId: "i1", slot: "near", lines: [dj("大人気の歌を、フォロワーが残した夜です。"), read(loved)] }], byId([loved]), me, new Map([["i1", work]]));
+    expect(r.details).toEqual([]);
+  });
+
+  it("does not measure a work's readings in the lead or the talk", () => {
+    const work = item({ id: "i1", title: "Followers", creator: "Best Seller", readingJa: { title: "フォロワーズ", creator: "ベストセラー" } });
+    const talk: ScriptLine = {
+      type: "dj",
+      text: "夜の静けさです。Followersを、Best Sellerが置いていきました。",
+      spoken: "夜の静けさです。フォロワーズを、ベストセラーが置いていきました。",
+      unit: { letterId: plain.id, part: "after" },
+    };
+    const r = verifyEpisode([{ itemId: "i1", slot: "near", lines: [leadLine(work, "ja"), read(plain), talk] }], letters, me, new Map([["i1", work]]));
+    expect(r.details).toEqual([]);
   });
 });
