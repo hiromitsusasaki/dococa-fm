@@ -199,11 +199,16 @@ describe("a bridge naming the listener's own work", () => {
     create.mockReturnValue(reply(NAMED));
     const first = await farBridges(keyed, env.DB, f.a, [f.next.id], f.items, f.letters, "ja");
     const counted = countingD1(env.DB);
-    const second = await farBridges(keyed, counted.db, f.a, [f.next.id], f.items, f.letters, "ja");
+    // A fresh map without the listener's work, as a new programme starts: the reused line must supply it.
+    const items = new Map([[f.next.id, f.next]]);
+    const second = await farBridges(keyed, counted.db, f.a, [f.next.id], items, f.letters, "ja");
     expect(second.get(f.next.id)).toEqual(first.get(f.next.id));
     expect(second.get(f.next.id)?.text).toBe(NAMED);
     expect(create).toHaveBeenCalledTimes(1);
     expect(counted.count()).toBe(2);
+    const plan = [{ itemId: f.next.id, slot: "far" as const, letterIds: [f.letter.id], reactionIds: [] as string[] }];
+    const segments = withFarBridges(composeEpisode(plan, null, f.letters, items, "ja", "mine", { first: false }), second);
+    expect(verifyEpisode(segments, f.letters, f.a, items, "ja").details).toEqual([]);
   });
 
   it("drops a line that says 人気 outside the title and the creator, and stores nothing", async () => {
@@ -211,6 +216,20 @@ describe("a bridge naming the listener's own work", () => {
     create.mockReturnValue(reply("人気バンドの『人気者』は人気です。"));
     expect((await farBridges(keyed, env.DB, f.a, [f.next.id], f.items, f.letters, "ja")).size).toBe(0);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM bridges").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("drops a stored line that says 人気 outside the title and falls back to the fixed line without asking again", async () => {
+    const f = await popularFixture();
+    await env.DB.prepare(
+      "INSERT INTO bridges (listener_id, item_id, lang, text, spoken, named_item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(f.a.id, f.next.id, "ja", "人気バンドの『人気者』は人気です。", null, f.mine.id, new Date().toISOString())
+      .run();
+    const counted = countingD1(env.DB);
+    const items = new Map([[f.next.id, f.next]]);
+    expect((await farBridges(keyed, counted.db, f.a, [f.next.id], items, f.letters, "ja")).size).toBe(0);
+    expect(create).not.toHaveBeenCalled();
+    expect(counted.count()).toBe(2);
   });
 });
 
