@@ -609,4 +609,22 @@ describe("popularity is a measure", () => {
     const r = verifyEpisode([{ itemId: "i1", slot: "near", lines: [leadLine(work, "ja"), read(plain), talk] }], letters, me, new Map([["i1", work]]));
     expect(r.details).toEqual([]);
   });
+
+  it.each([
+    ["人気", "人気の一曲です。"],
+    ["いいね", "いいねの夜です。"],
+    ["フォロワー", "フォロワーの夜です。"],
+    ["多くの人", "多くの人が聴きます。"],
+    ["大人気", "大人気の一曲です。"],
+  ])("still measures %s when a work's reading is a short part of another word in the talk", (_word, sentence) => {
+    const work = item({ id: "i1", title: "Night", creator: "Lo", readingJa: { creator: "ロ" } });
+    const talk: ScriptLine = {
+      type: "dj",
+      text: `Loの夜です。${sentence}`,
+      spoken: `ロの夜です。${sentence}`,
+      unit: { letterId: plain.id, part: "after" },
+    };
+    const r = verifyEpisode([{ itemId: "i1", slot: "near", lines: [leadLine(work, "ja"), read(plain), talk] }], letters, me, new Map([["i1", work]]));
+    expect(r.details.filter((d) => d.startsWith("measure: segment 1 line 3: "))).toHaveLength(1);
+  });
 });
