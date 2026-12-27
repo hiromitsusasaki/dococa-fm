@@ -598,6 +598,14 @@ describe("popularity is a measure", () => {
     expect(r.details).toEqual([]);
   });
 
+  it("does not count a title reading shared with a letter as a quote in the lead", () => {
+    const title = "フォロワーベストセラー";
+    const work = item({ id: "i1", title: "Followers Best Seller", readingJa: { title } });
+    const note = letter({ id: "a", body: title, bodyJa: title });
+    const r = verifyEpisode([{ itemId: "i1", slot: "near", lines: [leadLine(work, "ja"), read(note)] }], byId([note]), me, new Map([["i1", work]]));
+    expect(r.details).toEqual([]);
+  });
+
   it("does not measure a work's readings in the lead or the talk", () => {
     const work = item({ id: "i1", title: "Followers", creator: "Best Seller", readingJa: { title: "フォロワーズ", creator: "ベストセラー" } });
     const talk: ScriptLine = {

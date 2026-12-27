@@ -443,7 +443,12 @@ export function verifyEpisode(
           pii = false;
           push(`pii: ${at}: listener account`);
         }
-        if (rules.windows(fixed ? mask(filledValues(text, lang)) : talk).some((w) => quotes.has(w))) {
+        let quoteText = talk;
+        if (fixed) {
+          const values = filledValues(text, lang);
+          quoteText = written === undefined ? mask(values) : maskSpoken(filledValues(norm(written), lang), values);
+        }
+        if (rules.windows(quoteText).some((w) => quotes.has(w))) {
           pii = false;
           push(`pii: ${at}: quotes a letter`);
         }
