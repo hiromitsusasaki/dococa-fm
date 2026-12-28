@@ -1,14 +1,15 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getItem, insertItem, setItemReading } from "../../../src/worker/db/items";
+import { getItem, insertItem, insertItems, setItemReading } from "../../../src/worker/db/items";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { createListener } from "../../../src/worker/db/listeners";
 import type { Env } from "../../../src/worker/env";
 import { composeEpisode } from "../../../src/worker/program/compose";
-import { farBridgeIds, farBridges, withFarBridges } from "../../../src/worker/program/far-bridge";
+import { BRIDGE_SYSTEM, farBridgeIds, farBridges, withFarBridges } from "../../../src/worker/program/far-bridge";
 import { verifyEpisode } from "../../../src/worker/program/verify";
 import type { Item, Letter, Listener } from "../../../src/worker/types";
 import { expectInstructedTool, stubAnthropic, toolUse } from "../../helpers/anthropic";
+import { countingD1 } from "../../helpers/d1-count";
 import { resetDb } from "../../helpers/db";
 import { itemDraft, letterDraft } from "../db/helpers";
 
@@ -36,6 +37,13 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("bridge instructions", () => {
+  it("tells the DJ, in both languages, not to mention popularity", () => {
+    expect(BRIDGE_SYSTEM.ja).toContain("人気や反響の多さを言わない。");
+    expect(BRIDGE_SYSTEM.en).toContain("Do not mention popularity or the size of the response.");
+  });
 });
 
 describe("farBridges", () => {
@@ -159,6 +167,261 @@ describe("farBridges", () => {
     expect(req.messages[0].content).toContain("names exactly one of the listener's works");
     const row = await env.DB.prepare("SELECT lang, spoken FROM bridges").first<{ lang: string; spoken: string | null }>();
     expect(row).toEqual({ lang: "en", spoken: null });
+  });
+});
+
+/** Listener A wrote about 「人気者」(creator 「人気バンド」); the next work is someone else's, and is the only work in `items`. */
+async function popularFixture(): Promise<{ a: Listener; mine: Item; next: Item; letter: Letter; items: Map<string, Item>; letters: Map<string, Letter> }> {
+  const a = await createListener(env.DB);
+  const mine = await insertItem(env.DB, itemDraft({ title: "人気者", creator: "人気バンド" }));
+  await insertLetter(env.DB, letterDraft(mine.id, { listenerId: a.id, body: "この曲が好きです。", bodyJa: "この曲が好きです。" }));
+  const next = await insertItem(env.DB, itemDraft({ title: "遠い海", creator: "誰か", kind: "book" }));
+  const letter = await insertLetter(env.DB, letterDraft(next.id, { radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+  return { a, mine: (await getItem(env.DB, mine.id))!, next, letter, items: new Map([[next.id, next]]), letters: new Map([[letter.id, letter]]) };
+}
+
+const NAMED = "人気バンドの『人気者』とは少し違う一冊です。";
+
+describe("a bridge naming the listener's own work", () => {
+  it("passes when the title and the creator are the only measure words, and the programme that airs it verifies", async () => {
+    const f = await popularFixture();
+    create.mockReturnValue(reply(NAMED));
+    const bridges = await farBridges(keyed, env.DB, f.a, [f.next.id], f.items, f.letters, "ja");
+    expect(bridges.get(f.next.id)).toMatchObject({ type: "dj", text: NAMED, bridge: "bridge.far" });
+    const plan = [{ itemId: f.next.id, slot: "far" as const, letterIds: [f.letter.id], reactionIds: [] as string[] }];
+    const segments = withFarBridges(composeEpisode(plan, null, f.letters, f.items, "ja", "mine", { first: false }), bridges);
+    expect(segments[0]!.lines[0]).toMatchObject({ text: NAMED });
+    expect(verifyEpisode(segments, f.letters, f.a, f.items, "ja").details).toEqual([]);
+  });
+
+  it("reuses the stored line, still passing, in the same two statements", async () => {
+    const f = await popularFixture();
+    create.mockReturnValue(reply(NAMED));
+    const first = await farBridges(keyed, env.DB, f.a, [f.next.id], f.items, f.letters, "ja");
+    const counted = countingD1(env.DB);
+    // A fresh map without the listener's work, as a new programme starts: the reused line must supply it.
+    const items = new Map([[f.next.id, f.next]]);
+    const second = await farBridges(keyed, counted.db, f.a, [f.next.id], items, f.letters, "ja");
+    expect(second.get(f.next.id)).toEqual(first.get(f.next.id));
+    expect(second.get(f.next.id)?.text).toBe(NAMED);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(counted.count()).toBe(2);
+    const plan = [{ itemId: f.next.id, slot: "far" as const, letterIds: [f.letter.id], reactionIds: [] as string[] }];
+    const segments = withFarBridges(composeEpisode(plan, null, f.letters, items, "ja", "mine", { first: false }), second);
+    expect(verifyEpisode(segments, f.letters, f.a, items, "ja").details).toEqual([]);
+  });
+
+  it("drops a line that says 人気 outside the title and the creator, and stores nothing", async () => {
+    const f = await popularFixture();
+    create.mockReturnValue(reply("人気バンドの『人気者』は人気です。"));
+    expect((await farBridges(keyed, env.DB, f.a, [f.next.id], f.items, f.letters, "ja")).size).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM bridges").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("drops a stored line that says 人気 outside the title and falls back to the fixed line without asking again", async () => {
+    const f = await popularFixture();
+    await env.DB.prepare(
+      "INSERT INTO bridges (listener_id, item_id, lang, text, spoken, named_item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(f.a.id, f.next.id, "ja", "人気バンドの『人気者』は人気です。", null, f.mine.id, new Date().toISOString())
+      .run();
+    const counted = countingD1(env.DB);
+    const items = new Map([[f.next.id, f.next]]);
+    expect((await farBridges(keyed, counted.db, f.a, [f.next.id], items, f.letters, "ja")).size).toBe(0);
+    expect(create).not.toHaveBeenCalled();
+    expect(counted.count()).toBe(2);
+  });
+});
+
+const GOOD_LINE = "人気の『夜の窓』とは少し違う一冊です。";
+const BAD_LINE = "『青い海』は人気です。";
+
+/**
+ * Listener A wrote about 「夜の窓」(creator 「人気」) and 「青い海」 (creator 「誰か」). Two far works come next, with
+ * fixed ids so the stored rows come back in a known order.
+ */
+async function twoOwnWorksFixture(): Promise<{
+  a: Listener;
+  popular: Item;
+  blue: Item;
+  next1: Item;
+  next2: Item;
+  letter1: Letter;
+  letter2: Letter;
+  items: Map<string, Item>;
+  letters: Map<string, Letter>;
+}> {
+  const a = await createListener(env.DB);
+  const c = await createListener(env.DB);
+  const popular = await insertItem(env.DB, itemDraft({ title: "夜の窓", creator: "人気" }));
+  const blue = await insertItem(env.DB, itemDraft({ title: "青い海", creator: "誰か" }));
+  await insertLetter(env.DB, letterDraft(popular.id, { listenerId: a.id, body: "夜の窓が好きです。", bodyJa: "夜の窓が好きです。" }));
+  await insertLetter(env.DB, letterDraft(blue.id, { listenerId: a.id, body: "青い海が好きです。", bodyJa: "青い海が好きです。" }));
+  const now = new Date().toISOString();
+  const [next1, next2] = [
+    { id: "far-a", ...itemDraft({ title: "遠い海", creator: "誰か", kind: "book" }), createdAt: now },
+    { id: "far-b", ...itemDraft({ title: "別の島", creator: "誰か", kind: "book" }), createdAt: now },
+  ] as Item[];
+  await insertItems(env.DB, [next1!, next2!]);
+  const letter1 = await insertLetter(env.DB, letterDraft(next1!.id, { listenerId: c.id, radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+  const letter2 = await insertLetter(env.DB, letterDraft(next2!.id, { listenerId: c.id, radioName: "そら", place: "熊本", body: "海の見える本です。", bodyJa: "海の見える本です。" }));
+  return {
+    a,
+    popular,
+    blue,
+    next1: next1!,
+    next2: next2!,
+    letter1,
+    letter2,
+    items: new Map([[next1!.id, next1!], [next2!.id, next2!]]),
+    letters: new Map([[letter1.id, letter1], [letter2.id, letter2]]),
+  };
+}
+
+/**
+ * Listener A wrote about 「人気者」. Two far works come next, with fixed ids so a save can be failed by item id.
+ * Neither far work is in the listener's own voices, so a bridge has to name 「人気者」.
+ */
+async function twoNextsOfPopular(): Promise<{
+  a: Listener;
+  mine: Item;
+  next1: Item;
+  next2: Item;
+  letter1: Letter;
+  letter2: Letter;
+  items: Map<string, Item>;
+  letters: Map<string, Letter>;
+}> {
+  const a = await createListener(env.DB);
+  const c = await createListener(env.DB);
+  const mine = await insertItem(env.DB, itemDraft({ title: "人気者", creator: "人気バンド" }));
+  await insertLetter(env.DB, letterDraft(mine.id, { listenerId: a.id, body: "この曲が好きです。", bodyJa: "この曲が好きです。" }));
+  const now = new Date().toISOString();
+  const [next1, next2] = [
+    { id: "far-pop-a", ...itemDraft({ title: "遠い海", creator: "誰か", kind: "book" }), createdAt: now },
+    { id: "far-pop-b", ...itemDraft({ title: "別の島", creator: "誰か", kind: "book" }), createdAt: now },
+  ] as Item[];
+  await insertItems(env.DB, [next1!, next2!]);
+  const letter1 = await insertLetter(env.DB, letterDraft(next1!.id, { listenerId: c.id, radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+  const letter2 = await insertLetter(env.DB, letterDraft(next2!.id, { listenerId: c.id, radioName: "そら", place: "熊本", body: "海の見える本です。", bodyJa: "海の見える本です。" }));
+  return {
+    a,
+    mine: (await getItem(env.DB, mine.id))!,
+    next1: next1!,
+    next2: next2!,
+    letter1,
+    letter2,
+    items: new Map([[next1!.id, next1!], [next2!.id, next2!]]),
+    letters: new Map([[letter1.id, letter1], [letter2.id, letter2]]),
+  };
+}
+
+/**
+ * The insert of `itemId`'s bridge rejects. Every other statement, including the other bridge's insert, hits `db`.
+ * `onReject` runs as the failing insert is attempted, so the other write can still be in flight.
+ */
+function dbRejectingBridgeInsert(db: D1Database, itemId: string, onReject: () => void): D1Database {
+  return new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop !== "prepare") {
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return (sql: string) => {
+        const stmt = target.prepare(sql);
+        if (!sql.startsWith("INSERT INTO bridges")) return stmt;
+        const bind = stmt.bind.bind(stmt);
+        return new Proxy(stmt, {
+          get(st, p, rec) {
+            if (p !== "bind") return Reflect.get(st, p, rec);
+            return (...args: unknown[]) => {
+              const bound = bind(...args);
+              if (args[1] !== itemId) return bound;
+              return new Proxy(bound, {
+                get(b, bp, br) {
+                  if (bp !== "run") return Reflect.get(b, bp, br);
+                  return () => {
+                    onReject();
+                    return Promise.reject(new Error("D1_ERROR"));
+                  };
+                },
+              });
+            };
+          },
+        });
+      };
+    },
+  });
+}
+
+describe("several bridges in one programme", () => {
+  it("does not let the work one bridge names mask 人気 in a newly written bridge", async () => {
+    const f = await twoOwnWorksFixture();
+    create.mockImplementation(async (req: any) => {
+      const prompt = String(req.messages[0].content);
+      if (prompt.includes("題名: 遠い海")) return reply(GOOD_LINE);
+      // Wait until the first bridge is stored, as if its write finished first.
+      for (let i = 0; i < 200; i++) {
+        const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM bridges").first<{ n: number }>();
+        if ((row?.n ?? 0) > 0) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return reply(BAD_LINE);
+    });
+    const bridges = await farBridges(keyed, env.DB, f.a, [f.next1.id, f.next2.id], f.items, f.letters, "ja");
+    expect(bridges.get(f.next1.id)?.text).toBe(GOOD_LINE);
+    expect(bridges.has(f.next2.id)).toBe(false);
+    // The accepted work is still supplied for the programme's own check.
+    expect(f.items.has(f.popular.id)).toBe(true);
+    const rows = await env.DB.prepare("SELECT item_id FROM bridges").all<{ item_id: string }>();
+    expect(rows.results.map((r) => r.item_id)).toEqual([f.next1.id]);
+  });
+
+  it("does not let the work one stored bridge names mask 人気 in another stored bridge", async () => {
+    const f = await twoOwnWorksFixture();
+    const insert = (itemId: string, text: string, namedItemId: string, createdAt: string) =>
+      env.DB.prepare("INSERT INTO bridges (listener_id, item_id, lang, text, spoken, named_item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(f.a.id, itemId, "ja", text, null, namedItemId, createdAt)
+        .run();
+    await insert(f.next1.id, GOOD_LINE, f.popular.id, "2026-01-01T00:00:00.000Z");
+    await insert(f.next2.id, BAD_LINE, f.blue.id, "2026-01-02T00:00:00.000Z");
+    const bridges = await farBridges(keyed, env.DB, f.a, [f.next1.id, f.next2.id], f.items, f.letters, "ja");
+    expect(bridges.get(f.next1.id)?.text).toBe(GOOD_LINE);
+    expect(bridges.has(f.next2.id)).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps a bridge naming 「人気者」 when another save fails, and the programme still verifies", async () => {
+    const f = await twoNextsOfPopular();
+    let failed: () => void = () => {};
+    const insertFailed = new Promise<void>((resolve) => {
+      failed = resolve;
+    });
+    const db = dbRejectingBridgeInsert(env.DB, f.next2.id, failed);
+    create.mockImplementation(async (req: any) => {
+      const prompt = String(req.messages[0].content);
+      if (prompt.includes("題名: 別の島")) return reply(NAMED);
+      await insertFailed;
+      // Still in flight when the other save rejects, as the programme check waits on the units too.
+      await new Promise((r) => setTimeout(r, 30));
+      return reply(NAMED);
+    });
+    const bridges = await farBridges(keyed, db, f.a, [f.next1.id, f.next2.id], f.items, f.letters, "ja");
+    // A late save can still mutate the map after an early return, while units are being written.
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bridges.get(f.next1.id)?.text).toBe(NAMED);
+    expect(bridges.has(f.next2.id)).toBe(false);
+    expect(f.items.get(f.mine.id)?.title).toBe("人気者");
+    const rows = await env.DB.prepare("SELECT item_id FROM bridges").all<{ item_id: string }>();
+    expect(rows.results.map((r) => r.item_id)).toEqual([f.next1.id]);
+    const plan = [
+      { itemId: f.next1.id, slot: "far" as const, letterIds: [f.letter1.id], reactionIds: [] as string[] },
+      { itemId: f.next2.id, slot: "far" as const, letterIds: [f.letter2.id], reactionIds: [] as string[] },
+    ];
+    const segments = withFarBridges(composeEpisode(plan, null, f.letters, f.items, "ja", "mine", { first: false }), bridges);
+    expect(segments.find((s) => s.itemId === f.next1.id)!.lines[0]).toMatchObject({ text: NAMED });
+    expect(segments.find((s) => s.itemId === f.next2.id)!.lines[0]).toMatchObject({ text: "次は、少し遠くからのお便りです。", fixed: true, bridge: "bridge.far" });
+    expect(verifyEpisode(segments, f.letters, f.a, f.items, "ja").details).toEqual([]);
   });
 });
 

@@ -38,8 +38,9 @@ const workTag = (i: Pick<Item, "title" | "creator" | "year" | "kind">): string =
 const fits = (text: string) => Array.from(text).length <= READING_TEXT_MAX;
 
 /**
- * Whether the lead line, said with this reading, passes the checks every programme runs on it: a reading that trips
- * them (a word the talk may not say, a span too long) would keep the work off the air, so it is not stored.
+ * Whether the lead line, said with this reading, passes the checks every programme runs on it. The reading is the
+ * work's name said aloud, and the check masks it with the title, so a name such as フォロワーズ is not talk. A reading
+ * the voice cannot stand in for the written name is not stored.
  */
 function leadPasses(item: Item, reading: NonNullable<Item["readingJa"]>): boolean {
   const voiced = { ...item, readingJa: reading };

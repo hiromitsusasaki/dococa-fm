@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DJ_SYSTEM, letterTag, retryNote, workTag } from "../../../src/worker/program/script";
+import { DJ_SYSTEM, DJ_SYSTEM_EN, letterTag, retryNote, workTag } from "../../../src/worker/program/script";
 import { item, letter } from "./fixtures";
 
 describe("DJ_SYSTEM", () => {
@@ -9,6 +9,8 @@ describe("DJ_SYSTEM", () => {
     }
     expect(DJ_SYSTEM).not.toContain("次のお便りへのつなぎ");
     expect(DJ_SYSTEM).not.toContain("write_script");
+    expect(DJ_SYSTEM).toContain("人気や反響の多さを言わない。");
+    expect(DJ_SYSTEM_EN).toContain("Do not mention popularity or the size of the response.");
   });
 });
 

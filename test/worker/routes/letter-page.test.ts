@@ -202,6 +202,50 @@ describe("GET /letters/:id/lines.json", () => {
     const { lines } = await (await get(`/letters/${letter.id}/lines.json`)).json<{ lines: Array<{ n: number }> }>();
     expect(lines.map((l) => l.n)).toEqual([2, 3]);
   });
+
+  it("keeps lead, intro, hand-over, letter and after when the letter says 人気 and the unit does not", async () => {
+    const body = "人気のない夜道でも、この曲が流れると足が軽くなります。".repeat(3);
+    const { letter } = await shared({ body, bodyJa: body });
+    await withUnit(letter.id);
+    const { lines } = await (await get(`/letters/${letter.id}/lines.json`)).json<{ lines: Array<{ n: number; text: string }> }>();
+    expect(lines.map((l) => l.n)).toEqual([0, 1, 2, 3, 4]);
+    expect(lines.find((l) => l.n === 1)?.text).toBe("PSYらしい一曲です。");
+    expect(lines.find((l) => l.n === 3)?.text).toBe(body);
+  });
+
+  it("re-checks a verified unit and, when the talk says 人気, returns only the hand-over and the letter", async () => {
+    const { item, letter } = await shared();
+    const intro = "この曲は人気の一曲です。";
+    const after = "夜の余韻が残っていました。";
+    await upsertUnit(env.DB, { letterId: letter.id, lang: "ja", intro, after, verified: true, audioReady: true });
+    const before = await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(letter.id).first();
+    const handover = (handOver(letter, "ja") as { text: string }).text;
+    const lead = leadLine(item, "ja");
+    await env.BUCKET.put(await audioKey("ja", "male", lead.spoken ?? lead.text), new Uint8Array([1]));
+    await env.BUCKET.put(await audioKey("ja", "male", intro), new Uint8Array([9]));
+    await env.BUCKET.put(await audioKey("ja", "male", after), new Uint8Array([8]));
+    await env.BUCKET.put(await audioKey("ja", "male", handover), new Uint8Array([2]));
+    await env.BUCKET.put(await audioKey("ja", "male", BODY), new Uint8Array([3]));
+    const { fn } = stubFetch([[GOOGLE, () => json({ audioContent: audio })]]);
+
+    const html = await (await get(`/letters/${letter.id}`, {}, keyed)).text();
+    expect(html).not.toContain(intro);
+    expect(html).not.toContain(after);
+    expect(metaOf(html, "og:audio")).toBeUndefined();
+
+    const { lines } = await (await get(`/letters/${letter.id}/lines.json`, {}, keyed)).json<{ lines: Array<{ n: number; type: string; text: string }> }>();
+    expect(lines).toEqual([
+      { n: 2, type: "dj", text: handover },
+      { n: 3, type: "letter", text: BODY },
+    ]);
+    expect(JSON.stringify(lines)).not.toContain("人気");
+
+    for (const n of [0, 1, 4]) expect((await get(`/letters/${letter.id}/audio/${n}`, {}, keyed)).status, String(n)).toBe(404);
+    expect([...new Uint8Array(await (await get(`/letters/${letter.id}/audio/2`, {}, keyed)).arrayBuffer())]).toEqual([2]);
+    expect([...new Uint8Array(await (await get(`/letters/${letter.id}/audio/3`, {}, keyed)).arrayBuffer())]).toEqual([3]);
+    expect(fn).not.toHaveBeenCalled();
+    expect(await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(letter.id).first()).toEqual(before);
+  });
 });
 
 describe("GET /letters/:id/audio/:n", () => {

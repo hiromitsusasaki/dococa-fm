@@ -72,6 +72,40 @@ describe("english gaps", () => {
     expect(s.match(MEASURE_EN)).toBeNull();
   });
 
+  it.each([
+    "A popular song.",
+    "Her popularity grew.",
+    "New followers arrived.",
+    "One follower wrote.",
+    "A most-liked record.",
+    "A well-liked book.",
+    "Thousands of likes.",
+    "Many likes on it.",
+    "Lots of likes.",
+    "Many people wrote.",
+    "Countless listeners.",
+    "Most fans stayed.",
+    "A lot of people care.",
+    "Loved by millions.",
+    "Liked by many.",
+    "Known by everyone.",
+    "A big hit.",
+    "A smash hit.",
+    "A hit song.",
+    "A hit single.",
+    "A hit film.",
+    "A bestseller.",
+    "A best-selling novel.",
+    "A fan favorite.",
+    "A crowd favourite.",
+  ])("MEASURE_EN refuses %s", (s) => {
+    expect(s.match(MEASURE_EN)).not.toBeNull();
+  });
+
+  it.each(["She likes rain.", "An unpopular song.", "Following the melody."])("MEASURE_EN passes %s", (s) => {
+    expect(s.match(MEASURE_EN)).toBeNull();
+  });
+
   it.each(["Hit play.", "Press play and wait.", "Put it on loud.", "Tune in.", "Listen to it once.", "Listen to this.", "Watch it alone.", "Watch this one."])("PLAYBACK_EN refuses %s", (s) => {
     expect(s.match(PLAYBACK_EN)).not.toBeNull();
   });
@@ -105,6 +139,21 @@ describe("verifyEpisode in english", () => {
     expect(named("3 people wrote about it.", "measure")).toHaveLength(1);
     expect(named("Perfect for tonight.", "topical")).toHaveLength(1);
     expect(check("I played it on repeat, one song at night.").details).toEqual([]);
+  });
+
+  it.each(["A popular song.", "New followers arrived.", "Thousands of likes.", "Many people wrote.", "Loved by millions.", "A hit song.", "A best-selling novel."])("fails %s with measure:", (text) => {
+    expect(named(text, "measure")).toHaveLength(1);
+  });
+
+  it("passes She likes rain", () => {
+    expect(check("She likes rain.").details).toEqual([]);
+  });
+
+  it("does not measure the same words in a letter, a title or a creator", () => {
+    const loved = letter({ id: "e", body: "This is popular with followers.", bodyJa: "訳です。", bodyEn: "This is popular with followers.", lang: "en" });
+    const works = byId([item({ id: "i1", title: "Followers", creator: "Popular Band" })]);
+    const r = verifyEpisode(episode(dj("Followers, by Popular Band, stays with you."), read(loved, loved.bodyEn!)), byId([loved, ja]), me, works, "en");
+    expect(r.details.filter((d) => d.startsWith("measure:"))).toEqual([]);
   });
 
   it("allows the work's year and refuses any other year", () => {

@@ -106,6 +106,22 @@ describe("buildEpisode", () => {
     expect((await getUnits(env.DB, [f.far.id], "ja")).get(f.far.id)).toMatchObject({ intro: "遠くの紹介です。", verified: true });
   });
 
+  it("leaves out a stored verified unit that says 人気, still reads the letter, and does not change the row", async () => {
+    const f = await fixture();
+    await storeUnit(f.near.id, "人気の一曲です。", "近くの感想です。");
+    await storeUnit(f.far.id, "遠くの紹介です。", "遠くの感想です。");
+    const before = await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(f.near.id).first();
+    const ep = await buildEpisode(keyed, env.DB, f.a, { size: 2, seed: "s" });
+    expect(create).not.toHaveBeenCalled();
+    expect(ep.verified).toBe(true);
+    const near = texts(ep.segments.find((s) => s.itemId === f.i0)!.lines);
+    expect(near).toContain(`letter:${f.near.id}`);
+    expect(near.some((line) => line.includes("人気"))).toBe(false);
+    expect(near).not.toContain("近くの感想です。");
+    expect(texts(ep.segments.find((s) => s.itemId === f.i1)!.lines)).toContain("遠くの感想です。");
+    expect(await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(f.near.id).first()).toEqual(before);
+  });
+
   it("drops from the programme a stored unit that quotes a reaction read in its segment, and leaves the row alone", async () => {
     const f = await fixture();
     const b = await createListener(env.DB);
@@ -414,6 +430,42 @@ describe("buildEpisode", () => {
     const ownSaid = texts(ep.segments.find((s) => s.itemId === ownWork)!.lines);
     expect(ownSaid[ownSaid.length - 1]).toBe(`letter:${own.id}`);
     expect(ownSaid.some((x) => x.endsWith("から一言が届いています"))).toBe(false);
+  });
+
+  /** Two far works, and a work only the listener wrote about, so the programme never airs 「人気者」 itself. */
+  async function farOfAPopularWork(): Promise<{ a: Listener; popularId: string }> {
+    const a = await createListener(env.DB);
+    const popular = await insertItem(env.DB, itemDraft({ title: "人気者", creator: "人気バンド" }));
+    await insertLetter(env.DB, letterDraft(popular.id, { listenerId: a.id, body: "この曲が好きです。", bodyJa: "この曲が好きです。" }));
+    const c = await createListener(env.DB);
+    for (const title of ["遠い海", "別の島"]) {
+      const it = await insertItem(env.DB, itemDraft({ title, creator: "誰か", kind: "book" }));
+      const letter = await insertLetter(env.DB, letterDraft(it.id, { listenerId: c.id, radioName: "しずく", place: "松本", body: "朝に開いた本です。", bodyJa: "朝に開いた本です。" }));
+      await storeUnit(letter.id, "静かな一冊です。", "いいお便りでした。");
+    }
+    return { a, popularId: popular.id };
+  }
+
+  it("verifies a programme whose far bridge names the listener's work 「人気者」", async () => {
+    const { a, popularId } = await farOfAPopularWork();
+    create.mockReturnValue(toolUse("write_bridge", { line: "人気バンドの『人気者』とは少し違う一冊です。" }));
+    const ep = await buildEpisode(keyed, env.DB, a, { size: 2, seed: "s", dial: 0 });
+    expect(ep.verified).toBe(true);
+    expect(ep.report.details).toEqual([]);
+    expect(ep.segments.map((s) => s.itemId)).not.toContain(popularId);
+    expect(djTexts(ep.segments.flatMap((s) => s.lines))).toContain("人気バンドの『人気者』とは少し違う一冊です。");
+  });
+
+  it("airs the fixed far bridge when the written line says 人気 outside that title", async () => {
+    const { a, popularId } = await farOfAPopularWork();
+    create.mockReturnValue(toolUse("write_bridge", { line: "人気バンドの『人気者』は人気です。" }));
+    const ep = await buildEpisode(keyed, env.DB, a, { size: 2, seed: "s", dial: 0 });
+    expect(ep.verified).toBe(true);
+    expect(ep.report.details).toEqual([]);
+    expect(ep.segments.map((s) => s.itemId)).not.toContain(popularId);
+    const said = djTexts(ep.segments.flatMap((s) => s.lines));
+    expect(said).toContain("次は、少し遠くからのお便りです。");
+    expect(said.some((text) => text.includes("人気"))).toBe(false);
   });
 
   it("a public station bridges its later segments with the neutral next line", async () => {

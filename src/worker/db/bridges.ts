@@ -39,17 +39,25 @@ export async function insertBridge(db: D1Database, listenerId: string, itemId: s
     .run();
 }
 
-/** Which of `itemIds` are still among the works the listener spoke about themselves (`OWN_VOICES_SQL`). */
-export async function ownWorksAmong(db: D1Database, listenerId: string, itemIds: readonly string[]): Promise<Set<string>> {
-  const out = new Set<string>();
+/**
+ * Which of `itemIds` are still works the listener spoke about themselves (`OWN_VOICES_SQL`), with the work.
+ * One statement: the item row comes back here, so a stored bridge can be checked without another read.
+ */
+export async function ownWorksAmong(db: D1Database, listenerId: string, itemIds: readonly string[]): Promise<Map<string, Item>> {
+  const out = new Map<string, Item>();
   const unique = [...new Set(itemIds)];
   for (let i = 0; i < unique.length; i += IN_CHUNK) {
     const chunk = unique.slice(i, i + IN_CHUNK);
     const { results } = await db
-      .prepare(`SELECT DISTINCT v.item_id FROM (${OWN_VOICES_SQL}) v WHERE v.item_id IN (${chunk.map((_, k) => `?${k + 2}`).join(", ")})`)
+      .prepare(
+        `SELECT i.* FROM items i WHERE i.id IN (SELECT DISTINCT v.item_id FROM (${OWN_VOICES_SQL}) v WHERE v.item_id IN (${chunk.map((_, k) => `?${k + 2}`).join(", ")}))`,
+      )
       .bind(listenerId, ...chunk)
-      .all<{ item_id: string }>();
-    for (const r of results) out.add(r.item_id);
+      .all<Record<string, unknown>>();
+    for (const r of results) {
+      const item = rowToItem(r);
+      out.set(item.id, item);
+    }
   }
   return out;
 }

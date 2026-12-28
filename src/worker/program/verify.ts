@@ -12,10 +12,13 @@ import { ANNOUNCE_EN, maskDataYearsEn, MEASURE_EN, PLAYBACK_EN, TOPICAL_EN, YEAR
  * 「百人一首」「二人の時間」「世界のどこかの一通を」 stay. 回 counts only as 回再生.
  * Works count too (曲/作品/冊/本/枚/話), from two up: 「静かな一曲」「1本の映画」 name one work, they do not count.
  * Letters count from two with の after them: 「二通のお便り」 counts, 「一通の」 does not.
- * Checked after titles and creators are masked, so a title such as 「千本桜」 is not a count.
+ * Popularity counts too: 人気 (not 一人気まま, 恋人気分, 本人気づかず, 職人気質, お気に入り, 人気のない, 大人気ない;
+ * 大人気 does), いいね (not いいねいろ), フォロワー, 多くの／たくさんの／沢山の／大勢の + 人・方・ファン・リスナー
+ * (not 多くの人生, 多くの方向), 大ヒット, ヒット曲, ヒット作, ベストセラー.
+ * Checked after titles, creators and their Japanese readings are masked, so 「千本桜」 or a reading 「フォロワーズ」 is not talk.
  */
 const MEASURE =
-  /[二三四五六七八九十百千万]+通(?=の)|[0-9]+\s*(?:人|名|通|件|位)|[一二三四五六七八九十百千万]+(?:人|名|通|件)(?=の方|から|も|が|に|届|ほど|目)|何(?:人|名|通|件|曲|作品|冊|本|枚)も|回再生|第[0-9一二三四五六七八九十]+位|ランキング|一致率|再生回数|(?<![0-9])(?!1\s*(?:曲|作品|冊|本|枚|話))[0-9]+\s*(?:曲|作品|冊|本|枚|話)|(?<![一二三四五六七八九十百千万])(?!一(?:曲|作品|冊|本|枚|話))[一二三四五六七八九十百千万]+(?:曲|作品|冊|本|枚|話)/u;
+  /[二三四五六七八九十百千万]+通(?=の)|[0-9]+\s*(?:人|名|通|件|位)|[一二三四五六七八九十百千万]+(?:人|名|通|件)(?=の方|から|も|が|に|届|ほど|目)|何(?:人|名|通|件|曲|作品|冊|本|枚)も|回再生|第[0-9一二三四五六七八九十]+位|ランキング|一致率|再生回数|(?<![0-9])(?!1\s*(?:曲|作品|冊|本|枚|話))[0-9]+\s*(?:曲|作品|冊|本|枚|話)|(?<![一二三四五六七八九十百千万])(?!一(?:曲|作品|冊|本|枚|話))[一二三四五六七八九十百千万]+(?:曲|作品|冊|本|枚|話)|(?<![一二三恋本職旅詩他友主隣]|大(?=人気(?:ない|なく|なさ|なか)))人気(?!質|まま|づ|に入|の(?:ない|無い|なく|まばら|少ない))|いいね(?!いろ)|フォロワー|(?:多く|たくさん|沢山|大勢)の(?:人(?!生)|方(?!向)|ファン|リスナー)|大ヒット|ヒット曲|ヒット作|ベストセラー/u;
 /** Nothing is played on this radio: the DJ introduces and reads, never invites the listener to listen or watch. */
 const PLAYBACK =
   /(?<!語り|問い|呼び|話し|働き|追い|声を|心に|気に|手間を|時間を|鍵を|電話を|見|出|仕|押し|腰|(?:迷惑|心配|手間|電話|時間)をお)かけ(?:ます|ましょう|します|しましょう|る|てみ|てください)|(?<!涙を|汗を|水に|聞き)流し(?:て(?:み)?)?(?:ます|ましょう)|再生(?:します|しましょう|してみ|してください)|お聴きください|お聞きください|聴いて(?:みて)?ください|観て(?:みて)?ください|お楽しみください|どうぞ(?!よろしく)|(?:聴き|聞き|観|見)ましょう|(?:聴いて|聞いて|観て|見て)(?:みて)?(?:ね|ほしい|みましょう)/u;
@@ -129,17 +132,145 @@ function onlyReadings(text: string, spoken: string): boolean {
 }
 
 /**
- * Lower-cases, then replaces every title and creator with one sentinel code point, in letters and dj
- * lines alike: the DJ may name the work in any case, but a name cannot pad a window, and a copied
- * sentence still matches around it. Used for the quote check only.
+ * Lower-cases, then replaces every title and creator with one sentinel, in letters and dj lines alike: the DJ
+ * may name the work in any case, but a name cannot pad a window, and a copied sentence still matches around it.
+ * Talk checks and the quote check both see this.
  */
 function maskNames(items: ReadonlyMap<string, Item>): (text: string) => string {
-  const names = [...new Set([...items.values()].flatMap((i) => [norm(i.title).trim().toLowerCase(), norm(i.creator).trim().toLowerCase()]))]
+  const names = [...new Set([...items.values()].flatMap((i) => [i.title, i.creator].map((n) => norm(n).trim().toLowerCase())))]
     .filter((n) => n !== "")
     .sort((a, b) => b.length - a.length);
   if (names.length === 0) return (text) => text.toLowerCase();
   const re = new RegExp(names.map(escapeRe).join("|"), "gu");
   return (text) => text.toLowerCase().replace(re, NAME);
+}
+
+type NameReading = { text: string[]; reading: string[] };
+
+/** A work's Japanese readings of its title and creator, paired with the written names they stand for. */
+function workReadings(items: ReadonlyMap<string, Item>): NameReading[] {
+  const out: NameReading[] = [];
+  for (const i of items.values()) {
+    const r = i.readingJa;
+    if (!r) continue;
+    const pairs = [
+      [i.title, r.title ?? ""],
+      [i.creator, r.creator ?? ""],
+    ] as const;
+    for (const [written, reading] of pairs) {
+      const t = norm(written).trim().toLowerCase();
+      const k = norm(reading).trim().toLowerCase();
+      if (t !== "" && k !== "") out.push({ text: Array.from(t), reading: Array.from(k) });
+    }
+  }
+  return out;
+}
+
+const endsWith = (chars: string[], at: number, suffix: string[]): boolean => {
+  if (suffix.length > at) return false;
+  for (let i = 0; i < suffix.length; i++) if (chars[at - suffix.length + i] !== suffix[i]) return false;
+  return true;
+};
+
+/**
+ * Where in `spoken` a work's title or creator was replaced by its Japanese reading. The written line and what
+ * the voice says are aligned (written text to spoken text, with each reading pair a single preferred step), so a
+ * short reading such as 「ロ」 masks only the name it stood for, never the middle of another word such as
+ * 「フォロワー」. Returns `[start, end)` code-point ranges in `spoken`.
+ */
+function readingSpans(written: string[], spoken: string[], pairs: readonly NameReading[]): [number, number][] {
+  const n = written.length;
+  const m = spoken.length;
+  const dp: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  // 0: diagonal, 1: drop a written code point, 2: keep a spoken code point alone, 3+: the name reading at this index.
+  const back: Int16Array[] = Array.from({ length: n + 1 }, () => new Int16Array(m + 1));
+  for (let i = 1; i <= n; i++) {
+    dp[i]![0] = i;
+    back[i]![0] = 1;
+  }
+  for (let j = 1; j <= m; j++) {
+    dp[0]![j] = j;
+    back[0]![j] = 2;
+  }
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      let best = dp[i - 1]![j - 1]! + (written[i - 1] === spoken[j - 1] ? 0 : 1);
+      let op = 0;
+      const drop = dp[i - 1]![j]! + 1;
+      if (drop < best) {
+        best = drop;
+        op = 1;
+      }
+      const keep = dp[i]![j - 1]! + 1;
+      if (keep < best) {
+        best = keep;
+        op = 2;
+      }
+      for (let p = 0; p < pairs.length; p++) {
+        const pair = pairs[p]!;
+        if (i >= pair.text.length && j >= pair.reading.length && endsWith(written, i, pair.text) && endsWith(spoken, j, pair.reading)) {
+          const cost = dp[i - pair.text.length]![j - pair.reading.length]! - 1;
+          if (cost < best) {
+            best = cost;
+            op = 3 + p;
+          }
+        }
+      }
+      dp[i]![j] = best;
+      back[i]![j] = op;
+    }
+  }
+  const spans: [number, number][] = [];
+  let i = n;
+  let j = m;
+  while (i > 0 || j > 0) {
+    const op = back[i]![j]!;
+    if (op === 0) {
+      i--;
+      j--;
+    } else if (op === 1) {
+      i--;
+    } else if (op === 2) {
+      j--;
+    } else {
+      const pair = pairs[op - 3]!;
+      spans.push([j - pair.reading.length, j]);
+      i -= pair.text.length;
+      j -= pair.reading.length;
+    }
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+    else merged.push([span[0], span[1]]);
+  }
+  return merged;
+}
+
+/**
+ * The talk checks' view of a spoken line: lower-cased, with written titles and creators masked everywhere as in
+ * `maskNames`, and each work reading masked only at the place its written name was replaced. A reading does not
+ * hide words the DJ says elsewhere.
+ */
+function maskSpokenNames(mask: (text: string) => string, pairs: readonly NameReading[]): (written: string, spoken: string) => string {
+  if (pairs.length === 0) return (_written, spoken) => mask(norm(spoken));
+  return (written, spoken) => {
+    const w = Array.from(norm(written).toLowerCase());
+    const s = Array.from(norm(spoken).toLowerCase());
+    const spans = readingSpans(w, s, pairs);
+    if (spans.length === 0) return mask(s.join(""));
+    let out = "";
+    let at = 0;
+    for (const [start, end] of spans) {
+      if (start > at) out += s.slice(at, start).join("");
+      out += NAME;
+      at = end;
+    }
+    if (at < s.length) out += s.slice(at).join("");
+    return mask(out);
+  };
 }
 
 /**
@@ -168,15 +299,17 @@ function senderTerms(l: Letter): string[] {
 /**
  * Deterministic checks on a composed episode; nothing here asks a model. The mechanical guarantee is that
  * every letter is read verbatim from the database and that no dj line shares 10 consecutive code points
- * with any letter, after work titles and creators collapse to one sentinel each; a paraphrase by the DJ is
- * not detectable here and is left to the prompt and the eval. Every dj check runs on normalised text (NFKC,
+ * with any letter, after work titles and creators collapse to one sentinel each, and each work reading at the
+ * place it replaced a name in the spoken line; a paraphrase by the DJ is not detectable here and is left to the
+ * prompt and the eval. Every dj check runs on normalised text (NFKC,
  * no format characters, collapsed spaces). Lines marked `fixed` are our templates filled with names, places
  * and sources that are shown on screen anyway, so they get only the account and quote checks, and the quote
  * check sees only the filled-in values, never the template wording.
  * A Japanese dj line's `spoken` (names replaced by katakana readings) gets every check its `text` gets, and must be
  * that text with names swapped for katakana and nothing else (`reading:`); an English line never has one. On a fixed
- * line (the lead, the hand-over) the katakana the readings added are also held to the talk rules (topical, counts,
- * playback, PII), since they are the model's words; a failure there reads like one in the talk and is retried.
+ * line (the lead, the hand-over) the katakana a reading added is held to the talk rules (topical, counts,
+ * playback, PII), except the work's own title and creator readings, which are masked with the names; a failure
+ * there reads like one in the talk and is retried.
  * A detail reads `{check}: segment {i} line {j}: {term}` and never carries the dj line itself.
  */
 export function verifyEpisode(
@@ -194,6 +327,7 @@ export function verifyEpisode(
 
   const rules = RULES[lang];
   const mask = maskNames(items);
+  const maskSpoken = maskSpokenNames(mask, workReadings(items));
   const quotes = new Set<string>();
   for (const l of letters.values()) for (const text of readable(l, lang, true)) for (const w of rules.windows(mask(norm(text)))) quotes.add(w);
   const secrets = [listener.id, listener.mcpToken].map(norm).filter((s) => s !== "");
@@ -248,11 +382,11 @@ export function verifyEpisode(
           push(`reading: ${at}: the voice says more than the line's names`);
         }
       }
-      const check = (said: string, isSpoken: boolean, fixed: boolean) => {
+      const check = (said: string, isSpoken: boolean, fixed: boolean, written?: string) => {
         const text = norm(said);
+        // Titles, creators and the work's readings are data, not talk: 「今夜はブギー・バック」 or a reading may be named.
+        const talk = isSpoken && written !== undefined ? maskSpoken(written, said) : mask(text);
         if (!fixed) {
-          // Titles and creators are data, not talk: 「今夜はブギー・バック」 or 「千本桜」 may be named.
-          const talk = mask(text);
           const dated = rules.maskYears(talk, years);
           const day = dated.match(rules.topical) ?? (rules.year ? dated.match(rules.year) : null);
           if (day) {
@@ -265,7 +399,7 @@ export function verifyEpisode(
             push(`measure: ${at}: ${count[0]}`);
           }
           const own = line.unit?.part === "intro" ? letters.get(line.unit.letterId) : undefined;
-          if (own && senderTerms(own).some((term) => mask(text).includes(term))) {
+          if (own && senderTerms(own).some((term) => talk.includes(term))) {
             topical = false;
             // Never the name itself: details reach the logs.
             push(`intro: ${at}: names the sender`);
@@ -275,7 +409,7 @@ export function verifyEpisode(
             push(`lead: ${at}: restates the title`);
           }
         }
-        const play = !fixed ? mask(text).match(rules.playback) : null;
+        const play = !fixed ? talk.match(rules.playback) : null;
         if (play) {
           topical = false;
           push(`playback: ${at}: ${play[0]}`);
@@ -309,18 +443,24 @@ export function verifyEpisode(
           pii = false;
           push(`pii: ${at}: listener account`);
         }
-        if (rules.windows(mask(fixed ? filledValues(text, lang) : text)).some((w) => quotes.has(w))) {
+        let quoteText = talk;
+        if (fixed) {
+          const values = filledValues(text, lang);
+          quoteText = written === undefined ? mask(values) : maskSpoken(filledValues(norm(written), lang), values);
+        }
+        if (rules.windows(quoteText).some((w) => quotes.has(w))) {
           pii = false;
           push(`pii: ${at}: quotes a letter`);
         }
       };
       check(line.text, false, line.fixed === true);
       if (line.spoken !== undefined) {
-        check(line.spoken, true, line.fixed === true);
+        check(line.spoken, true, line.fixed === true, line.text);
         // A fixed line's wording is ours, but its readings are the model's: they are held to the talk rules on their own.
         if (line.fixed) {
           const written = norm(line.text);
-          const added = (norm(line.spoken).match(KATAKANA_RUN) ?? []).filter((run) => !written.includes(run)).join("、");
+          const voiced = maskSpoken(line.text, line.spoken);
+          const added = (voiced.match(KATAKANA_RUN) ?? []).filter((run) => !written.includes(run)).join("、");
           if (added !== "") check(added, true, false);
         }
       }
