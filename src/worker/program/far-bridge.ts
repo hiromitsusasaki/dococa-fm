@@ -143,7 +143,9 @@ async function writeBridge(env: Env, own: readonly Item[], next: Item, lang: Lan
  * listener has an own voice (`OWN_VOICES_SQL`), Claude is reachable and today's bridges are under `BRIDGE_DAILY_LIMIT`,
  * one is written from up to three of the listener's works (title, creator, kind; never a letter) and the next work,
  * with the works' readings in `spoken` (Japanese), verified, and stored. A line that passes adds the work it names to
- * `items`, so the programme's later check masks that title and creator too. Never throws: any failure is the fixed line.
+ * `items`, so the programme's later check masks that title and creator too. The saves are awaited together: one
+ * failing leaves the others, and `items` is filled only after that wait, before the caller verifies the programme.
+ * Never throws: any failure is the fixed line.
  */
 export async function farBridges(
   env: Env,
@@ -187,20 +189,27 @@ export async function farBridges(
       console.warn("[dococa] bridge cap reached");
       return out;
     }
+    // One save rejecting must not abandon the others: the caller verifies as soon as this returns, and a line
+    // that names the listener's work is only safe once that work is in `items`.
     await Promise.all(
       missing.map(async (id) => {
-        const next = base.get(id)!;
-        const own = works.filter((w) => w.id !== id).slice(0, OWN_WORKS);
-        if (own.length === 0) return;
-        const written = await writeBridge(env, own, next, lang);
-        if (written === null) return;
-        const { text, named } = written;
-        const spoken = lang === "ja" ? applyReadings(text, [...own.flatMap(itemReadings), ...itemReadings(next)]) : text;
-        const b: StoredBridge = { text, spoken: spoken !== text ? spoken : null, namedItemId: named.id };
-        if (!passes(b, next, letters, withNamedWork(base, named), listener, lang)) return;
-        await insertBridge(db, listener.id, id, lang, b);
-        accepted.set(named.id, named);
-        out.set(id, farBridgeLine(b));
+        try {
+          const next = base.get(id)!;
+          const own = works.filter((w) => w.id !== id).slice(0, OWN_WORKS);
+          if (own.length === 0) return;
+          const written = await writeBridge(env, own, next, lang);
+          if (written === null) return;
+          const { text, named } = written;
+          const spoken = lang === "ja" ? applyReadings(text, [...own.flatMap(itemReadings), ...itemReadings(next)]) : text;
+          const b: StoredBridge = { text, spoken: spoken !== text ? spoken : null, namedItemId: named.id };
+          if (!passes(b, next, letters, withNamedWork(base, named), listener, lang)) return;
+          await insertBridge(db, listener.id, id, lang, b);
+          accepted.set(named.id, named);
+          out.set(id, farBridgeLine(b));
+        } catch (e) {
+          // The name only: a D1 error message can quote the bound values.
+          console.warn("[dococa] far bridge could not be stored", e instanceof Error ? e.name : "unknown error");
+        }
       }),
     );
   } catch (e) {
