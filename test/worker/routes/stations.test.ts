@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { upsertHistory } from "../../../src/worker/db/history";
 import { getItemVecs, insertItem, setItemVec } from "../../../src/worker/db/items";
-import { insertEpisode } from "../../../src/worker/db/episodes";
+import { getEpisode, insertEpisode } from "../../../src/worker/db/episodes";
 import { insertLetter, setLetterStatus } from "../../../src/worker/db/letters";
 import { recordListen } from "../../../src/worker/db/listens";
 import { createListener, getListener, updateListener } from "../../../src/worker/db/listeners";
@@ -131,7 +131,7 @@ describe("POST /stations/:key/next", () => {
 
 describe("POST /stations/:key/next with the dial, first and a letter", () => {
   type Line = { type: string; bridge?: string; letterId?: string };
-  type Full = { episode: { segments: { slot: string; itemId: string; lines: Line[] }[] } };
+  type Full = { episode: { id: string; segments: { slot: string; itemId: string; lines: Line[] }[] } };
   const idOf = (cookie: string) => cookie.split("=")[1]!.split(".")[0]!;
   const send = (key: string, cookie: string, body: unknown) =>
     app.request(`/stations/${key}/next`, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body) }, env);
@@ -280,6 +280,71 @@ describe("POST /stations/:key/next with the dial, first and a letter", () => {
     expect(world.episode.segments[0]!.slot).toBe("far");
   });
 
+  it("saves the asked mark when the listener's requested letter airs on their own station", async () => {
+    const cookie = await newSession();
+    const { me, mine, near } = await seedMine(cookie);
+    await wakeDial(me, near.id);
+    const res = await send("mine", cookie, { dial: 0, first: true, letterId: mine.id });
+    expect(res.status).toBe(200);
+    const { episode } = (await res.json()) as Full;
+    expect(episode.segments[0]!.lines.some((l) => l.type === "letter" && l.letterId === mine.id)).toBe(true);
+    const stored = await getEpisode(env.DB, episode.id);
+    expect(stored?.report.selection).toEqual({ asked: true });
+  });
+
+  it("leaves no asked mark when an unknown, private, withdrawn, reply or sourceless letter falls back to the normal programme", async () => {
+    const cookie = await newSession();
+    const { me, mine, near, other } = await seedMine(cookie);
+    await wakeDial(me, near.id);
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    const withdrawn = await insertLetter(env.DB, letterDraft(near.id, { listenerId: me, body: "取り下げ", bodyJa: "取り下げ" }));
+    await setLetterStatus(env.DB, withdrawn.id, "withdrawn");
+    const rejected = await insertLetter(env.DB, letterDraft(near.id, { listenerId: other.id, body: "非公開", bodyJa: "非公開" }));
+    await setLetterStatus(env.DB, rejected.id, "rejected");
+    const reply = await insertLetter(env.DB, letterDraft(near.id, { kind: "reply", listenerId: other.id, parentLetterId: mine.id, body: "一言", bodyJa: "一言" }));
+    const sourceless = await insertLetter(env.DB, letterDraft(near.id, { kind: "found", listenerId: null, sourceAuthor: "@x", sourceUrl: null, body: "出典なし", bodyJa: "出典なし" }));
+    for (const id of [unknown, withdrawn.id, rejected.id, reply.id, sourceless.id]) {
+      const res = await send("mine", cookie, { dial: 0, first: true, letterId: id });
+      expect(res.status, id).toBe(200);
+      const { episode } = (await res.json()) as Full;
+      expect(episode.segments.length, id).toBeGreaterThan(0);
+      expect(episode.segments.flatMap((s) => s.lines).some((l) => l.type === "letter" && l.letterId === id), id).toBe(false);
+      const stored = await getEpisode(env.DB, episode.id);
+      expect(stored, id).not.toBeNull();
+      expect(stored!.report.selection, id).toBeUndefined();
+    }
+  });
+
+  it("ignores a requested letter on the world and public stations and leaves no asked mark", async () => {
+    const cookie = await newSession();
+    const { mine } = await seedMine(cookie);
+    const world = await send("world", cookie, { letterId: mine.id });
+    expect(world.status).toBe(200);
+    const worldEp = (await world.json()) as Full;
+    const worldStored = await getEpisode(env.DB, worldEp.episode.id);
+    expect(worldStored).not.toBeNull();
+    expect(worldStored!.report.selection).toBeUndefined();
+
+    const owner = await createListener(env.DB);
+    await updateListener(env.DB, owner.id, { stationSlug: "hiro", stationPublic: true });
+    const work = await insertItem(env.DB, itemDraft({ title: "owner-work" }));
+    const own = await insertLetter(env.DB, letterDraft(work.id, { listenerId: owner.id, body: "持ち主の手紙", bodyJa: "持ち主の手紙" }));
+    const pub = await send("s:hiro", cookie, { letterId: own.id });
+    expect(pub.status).toBe(200);
+    const pubEp = (await pub.json()) as Full;
+    expect(pubEp.episode.segments[0]!.lines.some((l) => l.type === "letter" && l.letterId === own.id)).toBe(true);
+    const pubStored = await getEpisode(env.DB, pubEp.episode.id);
+    expect(pubStored).not.toBeNull();
+    expect(pubStored!.report.selection).toBeUndefined();
+  });
+
+  it("an invalid ask with nothing to play still saves no episode", async () => {
+    const cookie = await newSession();
+    const res = await send("mine", cookie, { letterId: "00000000-0000-4000-8000-000000000000" });
+    expect(res.status).toBe(409);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM episodes").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("keeps a signed-in listener's dial from the request once the dial is awake, and only theirs", async () => {
     const signed = await signedInSession();
     await wakeDial(idOf(signed), (await seedMine(signed)).near.id);
@@ -304,6 +369,100 @@ describe("POST /stations/:key/next with the dial, first and a letter", () => {
     // Even a request that sends another value does not reach the account while locked.
     expect((await send("mine", signed, { dial: 0.1 })).status).toBe(200);
     expect((await getListener(env.DB, idOf(signed)))!.dial).toBe(0.9);
+  });
+});
+
+describe("echo cutoff after hearing a requested letter", () => {
+  type Line = { type: string; letterId?: string; kind?: string; text?: string };
+  type Full = { episode: { id: string; segments: { itemId: string; lines: Line[] }[] } };
+  const T1 = "2026-01-01T00:00:00.000Z";
+  const T2 = "2026-01-02T00:00:00.000Z";
+  const T3 = "2026-01-03T00:00:00.000Z";
+  const report = { verbatim: true, sources: true, topical: true, pii: true, details: [] };
+  const sendNext = (cookie: string, body: unknown) =>
+    app.request("/stations/mine/next", { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body) }, env);
+  const sendListen = (cookie: string, body: unknown) =>
+    app.request("/listens", { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body) }, env);
+  const atT3 = async <T>(fn: () => Promise<T>): Promise<T> => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(T3));
+    try {
+      return await fn();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  async function fixture() {
+    const cookie = await newSession();
+    const me = cookie.split("=")[1]!.split(".")[0]!;
+    const other = await createListener(env.DB);
+    const reactionWork = await insertItem(env.DB, itemDraft({ title: "反響の届いた曲", externalIds: { itunes: "960" } }));
+    const ownLetter = await insertLetter(env.DB, letterDraft(reactionWork.id, { listenerId: me, body: "私の相談", bodyJa: "私の相談" }));
+    for (const body of ["二通目", "三通目"]) await insertLetter(env.DB, letterDraft(reactionWork.id, { listenerId: me, body, bodyJa: body }));
+    const ownCardWork = await insertItem(env.DB, itemDraft({ title: "自分のカードの曲", externalIds: { itunes: "961" } }));
+    const ownCardLetter = await insertLetter(env.DB, letterDraft(ownCardWork.id, { listenerId: me, body: "カードから聴く", bodyJa: "カードから聴く" }));
+    const otherWork = await insertItem(env.DB, itemDraft({ title: "他人の曲", externalIds: { itunes: "962" } }));
+    const otherLetter = await insertLetter(env.DB, letterDraft(otherWork.id, { listenerId: other.id, radioName: "ともこ", place: "大阪", body: "T1で流れたお便り", bodyJa: "T1で流れたお便り" }));
+    const t1 = await insertEpisode(env.DB, {
+      listenerId: me,
+      segments: [{ itemId: otherWork.id, slot: "neighbor", lines: [{ type: "letter", letterId: otherLetter.id, text: otherLetter.body, radioName: otherLetter.radioName, place: otherLetter.place, kind: "letter", sourceUrl: null, sourceAuthor: null }] }],
+      verified: true,
+      report,
+      station: "mine",
+      createdAt: T1,
+    });
+    await recordListen(env.DB, { listenerId: me, episodeId: t1.id, letterId: otherLetter.id, segmentIndex: 0, heardAt: T1 });
+    const reaction = await insertLetter(env.DB, letterDraft(reactionWork.id, { kind: "reply", listenerId: other.id, radioName: "あおい", place: "那覇", parentLetterId: ownLetter.id, body: "T2の反応です", bodyJa: "T2の反応です" }));
+    await env.DB.prepare("UPDATE letters SET created_at = ? WHERE id = ?").bind(T2, reaction.id).run();
+    return { cookie, reactionWork, ownCardWork, ownCardLetter, otherWork, otherLetter, reaction };
+  }
+
+  it.each([
+    { name: "the listener's own letter sent by their card", ask: (f: Awaited<ReturnType<typeof fixture>>) => f.ownCardLetter, item: (f: Awaited<ReturnType<typeof fixture>>) => f.ownCardWork.id },
+    { name: "the other listener's letter heard at T1", ask: (f: Awaited<ReturnType<typeof fixture>>) => f.otherLetter, item: (f: Awaited<ReturnType<typeof fixture>>) => f.otherWork.id },
+  ])("plays a newer reaction in the next echo after hearing $name", async ({ ask, item }) => {
+    const f = await fixture();
+    const asked = ask(f);
+    await atT3(async () => {
+      const res = await sendNext(f.cookie, { dial: 0, first: true, letterId: asked.id });
+      expect(res.status).toBe(200);
+      const { episode } = (await res.json()) as Full;
+      expect(episode.segments[0]?.itemId).toBe(item(f));
+      expect(episode.segments.flatMap((s) => s.lines).some((l) => l.type === "letter" && l.letterId === asked.id)).toBe(true);
+      const listened = await sendListen(f.cookie, { episodeId: episode.id, letterId: asked.id, segmentIndex: 0 });
+      expect(listened.status).toBe(204);
+    });
+
+    const next = await sendNext(f.cookie, { dial: 0 });
+    expect(next.status).toBe(200);
+    const { episode } = (await next.json()) as Full;
+    const echo = episode.segments.find((s) => s.itemId === f.reactionWork.id);
+    expect(echo).toBeDefined();
+    expect(echo!.lines).toContainEqual(expect.objectContaining({ type: "letter", letterId: f.reaction.id, text: "T2の反応です" }));
+  });
+
+  it("moves the echo cutoff when an invalid request falls back to a normal programme", async () => {
+    const f = await fixture();
+    await atT3(async () => {
+      const res = await sendNext(f.cookie, { dial: 1, first: true, letterId: "00000000-0000-4000-8000-000000000000" });
+      expect(res.status).toBe(200);
+      const { episode } = (await res.json()) as Full;
+      const stored = await getEpisode(env.DB, episode.id);
+      expect(stored).not.toBeNull();
+      expect(stored!.report.selection).toBeUndefined();
+      const line = episode.segments.flatMap((s) => s.lines).find((l) => l.type === "letter" && l.kind !== "reply");
+      expect(line).toBeDefined();
+      expect(line!.letterId).toBe(f.otherLetter.id);
+      const listened = await sendListen(f.cookie, { episodeId: episode.id, letterId: line!.letterId!, segmentIndex: 0 });
+      expect(listened.status).toBe(204);
+    });
+
+    const next = await sendNext(f.cookie, { dial: 0 });
+    expect(next.status).toBe(200);
+    const { episode } = (await next.json()) as Full;
+    expect(episode.segments.some((s) => s.itemId === f.reactionWork.id)).toBe(false);
+    expect(episode.segments.flatMap((s) => s.lines).some((l) => l.type === "letter" && l.letterId === f.reaction.id)).toBe(false);
   });
 });
 

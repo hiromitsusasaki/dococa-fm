@@ -131,7 +131,7 @@ export type Episode = {
   listenerId: string;
   segments: Segment[];
   verified: boolean;
-  report: VerifyReport;
+  report: VerifyReport & { selection?: { asked: true }; echoHeardAt?: string };
   /** dj and letter lines of this episode may be read by the cloud voice (`GET /tts`). */
   cloudTts: boolean;
   /** `world`, `mine` or `public:<ownerId>`: the station it was made on, which resume looks at. */

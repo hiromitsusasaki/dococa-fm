@@ -97,22 +97,24 @@ export async function buildEpisode(
 
   if (skippedSegments > 0) console.warn(`[dococa] skipped ${skippedSegments} segment(s) with nothing to read`);
 
+  const station = opts.station?.kind ?? "mine";
+  // The letter a card or link asked for, when it took the first seat on the listener's own station.
+  const asked = station === "mine" && opts.letterId !== undefined && plan[0]?.letterIds[0] === opts.letterId;
+
   const finish = (segments: Episode["segments"]): Episode => {
-    const report = verifyEpisode(segments, letters, listener, items, lang);
-    const verified = report.verbatim && report.sources && report.topical && report.pii;
+    const verifiedReport = verifyEpisode(segments, letters, listener, items, lang);
+    const verified = verifiedReport.verbatim && verifiedReport.sources && verifiedReport.topical && verifiedReport.pii;
+    const report: Episode["report"] = asked ? { ...verifiedReport, selection: { asked: true } } : verifiedReport;
     return { id: crypto.randomUUID(), listenerId: listener.id, segments, verified, report, cloudTts: false, station: "mine", lang, createdAt: new Date().toISOString() };
   };
 
   const readLetters = plan.flatMap((p) => p.letterIds.map((id) => letters.get(id)!));
-  const station = opts.station?.kind ?? "mine";
   const opens = opts.first ?? true;
   // On the listener's own radio, a far work after the first is bridged by a line written for them (else the fixed one).
   const [units, bridges] = await Promise.all([
     readLetters.length > 0 ? ensureUnits(env, db, readLetters, items, lang) : Promise.resolve(new Map<string, Unit>()),
     farBridges(env, db, listener, farBridgeIds(plan, station, opens), items, letters, lang),
   ]);
-  // The letter a card or link asked for, when it took the first seat: a first programme then starts right at it.
-  const asked = opts.letterId !== undefined && plan[0]?.letterIds[0] === opts.letterId;
   const compose = (u: ReadonlyMap<string, Unit> | null) => finish(withFarBridges(composeEpisode(plan, u, letters, items, lang, station, { first: opens, asked }), bridges));
 
   const usable = (u: ReadonlyMap<string, Unit>) => [...u.values()].some((x) => x.verified);
