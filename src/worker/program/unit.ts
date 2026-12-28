@@ -272,7 +272,11 @@ export function unitSegment(unit: UnitLines | null, letter: Letter, item: Item, 
   return { itemId: item.id, slot: "near", lines: [leadLine(item, lang), ...letterLines(letter, unit, true, lang, speechReadings(unit, item, lang))] };
 }
 
-function verifyUnit(lines: UnitLines, letter: Letter, item: Item, lang: Unit["lang"]): { ok: boolean; details: string[] } {
+/**
+ * The checks one stored unit gets again, on the lines it would air (`unitSegment`). Nothing is written:
+ * a pass mark from when it was saved can fail these checks now, and the caller then reads the letter without the talk.
+ */
+export function verifyUnit(lines: UnitLines, letter: Letter, item: Item, lang: Unit["lang"]): { ok: boolean; details: string[] } {
   const report = verifyEpisode([unitSegment(lines, letter, item, lang)], new Map([[letter.id, letter]]), NOBODY, new Map([[item.id, item]]), lang);
   return { ok: report.verbatim && report.sources && report.topical && report.pii, details: report.details };
 }

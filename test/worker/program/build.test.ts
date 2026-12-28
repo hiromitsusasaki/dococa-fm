@@ -106,6 +106,22 @@ describe("buildEpisode", () => {
     expect((await getUnits(env.DB, [f.far.id], "ja")).get(f.far.id)).toMatchObject({ intro: "遠くの紹介です。", verified: true });
   });
 
+  it("leaves out a stored verified unit that says 人気, still reads the letter, and does not change the row", async () => {
+    const f = await fixture();
+    await storeUnit(f.near.id, "人気の一曲です。", "近くの感想です。");
+    await storeUnit(f.far.id, "遠くの紹介です。", "遠くの感想です。");
+    const before = await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(f.near.id).first();
+    const ep = await buildEpisode(keyed, env.DB, f.a, { size: 2, seed: "s" });
+    expect(create).not.toHaveBeenCalled();
+    expect(ep.verified).toBe(true);
+    const near = texts(ep.segments.find((s) => s.itemId === f.i0)!.lines);
+    expect(near).toContain(`letter:${f.near.id}`);
+    expect(near.some((line) => line.includes("人気"))).toBe(false);
+    expect(near).not.toContain("近くの感想です。");
+    expect(texts(ep.segments.find((s) => s.itemId === f.i1)!.lines)).toContain("遠くの感想です。");
+    expect(await env.DB.prepare("SELECT * FROM units WHERE letter_id = ? AND lang = 'ja'").bind(f.near.id).first()).toEqual(before);
+  });
+
   it("drops from the programme a stored unit that quotes a reaction read in its segment, and leaves the row alone", async () => {
     const f = await fixture();
     const b = await createListener(env.DB);

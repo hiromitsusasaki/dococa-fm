@@ -9,7 +9,7 @@ import { getUnits } from "../db/units";
 import type { Env } from "../env";
 import { type Lang, tFor } from "../i18n/t";
 import { displayText } from "../letters/display";
-import { unitSegment } from "../program/unit";
+import { unitSegment, verifyUnit } from "../program/unit";
 import { letterAudioIpRateLimit } from "../security/rate-limit";
 import { audioKey, voiceOf } from "../tts/audio";
 import type { Item, Letter, ScriptLine } from "../types";
@@ -47,12 +47,13 @@ type Slot = { n: number; line: Voiced };
 
 /**
  * The letter's part of the radio, as the pre-generation voices it (`unitSegment`), so the clips are the same keys.
- * Without a verified unit, only the hand-over and the letter.
+ * A stored pass mark is checked again (`verifyUnit`). The row is left as it is. Without a unit that passes now,
+ * only the hand-over and the letter are returned, so talk that fails the current checks is not shown or played.
  */
 async function slotsOf(db: D1Database, { letter, item }: Shared): Promise<{ lang: Lang; slots: Slot[] }> {
   const lang = langOf(letter);
   const unit = (await getUnits(db, [letter.id], lang)).get(letter.id);
-  const verified = unit?.verified ? unit : null;
+  const verified = unit?.verified && verifyUnit(unit, letter, item, lang).ok ? unit : null;
   let fixedSeen = 0;
   const slots: Slot[] = [];
   for (const line of unitSegment(verified, letter, item, lang).lines) {
