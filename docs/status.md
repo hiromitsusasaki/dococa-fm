@@ -2,7 +2,7 @@
 
 > 新しいセッションはまずここを読む。更新はタスクの区切りごと（最新を上に）。
 
-- 2026-12-28: 人気や反響の多さを言う保存済みの単位は、番組を組むときとお便りの共有ページの両方で、今の台本検査にかける。落ちた語りは出さず、手渡しの定型文とお便りだけを読む。保存した行は書き換えない。決め方は下の「既知（提出後）」。
+- 2026-12-28: 人気や反響の多さを言う保存済みの単位は、番組を組むときとお便りの共有ページの両方で、今の台本検査にかける。落ちた語りは出さず、手渡しの定型文とお便りだけを読む。保存した行は書き換えない。探す SQL は、検査が落とす英語（most people、most listeners、most fans、countless、a lot of、lots of、hit film などの作品、bestselling）も拾う。決め方は下の「既知（提出後）」。
 - 2026-11-08 夕: Cloudflare 側の守りをゾーンに入れた（Free プラン。WAF の Free マネージドルール、`POST` と `/admin/*` の Rate Limiting 30 回/10 秒/IP、HTTP ライブラリ UA からの `POST` をブロック、AI クローラーのブロック。Bot Fight Mode と書き込みへのチャレンジは入れない）。内容と確かめたことは SECURITY.md「Cloudflare 側の守り」。
 - **2026-11-08 提出完了。** Built with Claude: Japan 2026 に提出した（チーム promitsu。デモ動画 https://youtu.be/V7lNffHKgw4 。本番 Version ac78b140、リポは public）。提出後の本人作業: Google OAuth 同意画面のロゴ（Google の審査が要る。`icon/b-oauth-120.png` は private の作業場 `2026-11-07-dococa-fm-submission/`）、SNS の告知（同じ作業場の `sns/`）、下の「既知（提出後）」と「ハッカソン後」。
 - 2026-11-08 14:40 本番 ac78b140: `/privacy`（プライバシーポリシー）と `/terms`（利用規約）を追加し、全ページのフッターからリンク（Google OAuth 同意画面を本番モードにするのに必要。同意画面は本番に切替済み）。アイコンを目盛りと針のダイヤル（`public/icon.svg` + PNG + favicon.ico）に差し替え。`docs/ai.md` の「遠い枠」を「好みから遠いお便り」に。
@@ -41,7 +41,7 @@
 ### 既知（提出後）
 
 - （済み 5c051ea）`prepare.test.ts` の不定な失敗は、テストの seed が同じミリ秒の created_at を入れ、同点の並びが UUID で決まっていたため。seed で 1 秒ずつずらした。本番コードは触っていない。
-- （済み）verify の MEASURE に人気・いいね・フォロワー・「多くの人が」（英語も同じ考え）を足した。作品の読みも、読み替えた箇所で伏せる。決定: 保存済みの単位は書き換えず、作り直さない。放送で番組を組むときと、お便りの共有ページで、そのつど今の検査を当てる。落ちた単位の語りは使わず、手渡しの定型文とお便りだけを読む。units の行は変えない。すでに保存された番組の回はそのまま再生する。新しい回から検査が効く。理由: 新しい単位だけに当てると、約束に反する言葉が流れ続け、版の列と DB の移行も要る。自動で作り直すと、保存データの書き換えになり、費用もかかる。番組の組み立ては、もともと 2 度目の検査で落ちた単位を外し、お便りは残す。共有ページだけが保存時の合格の印を信じていたので、同じ再検査を足した。該当しそうな単位は、下の読むだけの SQL で探す（一人気まま、人気のない、いいねいろ、She likes のように検査が通す並びも拾う。候補の一覧であり、検査そのものではない）。必要なら管理画面 /admin/units の 👎 で作り直せる。本番への反映と、保存してあるデータの書き換えはしていない。
+- （済み）verify の MEASURE に人気・いいね・フォロワー・「多くの人が」（英語も同じ考え）を足した。作品の読みも、読み替えた箇所で伏せる。決定: 保存済みの単位は書き換えず、作り直さない。放送で番組を組むときと、お便りの共有ページで、そのつど今の検査を当てる。落ちた単位の語りは使わず、手渡しの定型文とお便りだけを読む。units の行は変えない。すでに保存された番組の回はそのまま再生する。新しい回から検査が効く。理由: 新しい単位だけに当てると、約束に反する言葉が流れ続け、版の列と DB の移行も要る。自動で作り直すと、保存データの書き換えになり、費用もかかる。番組の組み立ては、もともと 2 度目の検査で落ちた単位を外し、お便りは残す。共有ページだけが保存時の合格の印を信じていたので、同じ再検査を足した。該当しそうな単位は、下の読むだけの SQL で探す（一人気まま、人気のない、いいねいろ、She likes、unpopular のように検査が通す並びも拾う。most people、most listeners、most fans、countless fans、a lot of や lots of に人・リスナー・ファンが続く並び、hit film、hit movie、hit album、hit book、hit record、hit track、bestselling のように検査が落とす英語も拾う。候補の一覧であり、検査そのものではない）。必要なら管理画面 /admin/units の 👎 で作り直せる。本番への反映と、保存してあるデータの書き換えはしていない。
 
 ```sql
 SELECT letter_id, lang, intro, after
@@ -75,9 +75,17 @@ WHERE intro LIKE '%人気%' OR after LIKE '%人気%'
    OR lower(intro) LIKE '%well-liked%' OR lower(after) LIKE '%well-liked%'
    OR lower(intro) LIKE '%likes%' OR lower(after) LIKE '%likes%'
    OR lower(intro) LIKE '%bestseller%' OR lower(after) LIKE '%bestseller%'
+   OR lower(intro) LIKE '%bestselling%' OR lower(after) LIKE '%bestselling%'
+   OR lower(intro) LIKE '%bestsell%' OR lower(after) LIKE '%bestsell%'
    OR lower(intro) LIKE '%best-selling%' OR lower(after) LIKE '%best-selling%'
    OR lower(intro) LIKE '%hit song%' OR lower(after) LIKE '%hit song%'
    OR lower(intro) LIKE '%hit single%' OR lower(after) LIKE '%hit single%'
+   OR lower(intro) LIKE '%hit film%' OR lower(after) LIKE '%hit film%'
+   OR lower(intro) LIKE '%hit movie%' OR lower(after) LIKE '%hit movie%'
+   OR lower(intro) LIKE '%hit record%' OR lower(after) LIKE '%hit record%'
+   OR lower(intro) LIKE '%hit album%' OR lower(after) LIKE '%hit album%'
+   OR lower(intro) LIKE '%hit book%' OR lower(after) LIKE '%hit book%'
+   OR lower(intro) LIKE '%hit track%' OR lower(after) LIKE '%hit track%'
    OR lower(intro) LIKE '%smash hit%' OR lower(after) LIKE '%smash hit%'
    OR lower(intro) LIKE '%big hit%' OR lower(after) LIKE '%big hit%'
    OR lower(intro) LIKE '%huge hit%' OR lower(after) LIKE '%huge hit%'
@@ -88,6 +96,12 @@ WHERE intro LIKE '%人気%' OR after LIKE '%人気%'
    OR lower(intro) LIKE '%many people%' OR lower(after) LIKE '%many people%'
    OR lower(intro) LIKE '%many listeners%' OR lower(after) LIKE '%many listeners%'
    OR lower(intro) LIKE '%many fans%' OR lower(after) LIKE '%many fans%'
+   OR lower(intro) LIKE '%most people%' OR lower(after) LIKE '%most people%'
+   OR lower(intro) LIKE '%most listeners%' OR lower(after) LIKE '%most listeners%'
+   OR lower(intro) LIKE '%most fans%' OR lower(after) LIKE '%most fans%'
+   OR lower(intro) LIKE '%countless%' OR lower(after) LIKE '%countless%'
+   OR lower(intro) LIKE '%a lot of%' OR lower(after) LIKE '%a lot of%'
+   OR lower(intro) LIKE '%lots of%' OR lower(after) LIKE '%lots of%'
    OR lower(intro) LIKE '%loved by%' OR lower(after) LIKE '%loved by%'
    OR lower(intro) LIKE '%liked by%' OR lower(after) LIKE '%liked by%'
    OR lower(intro) LIKE '%known by%' OR lower(after) LIKE '%known by%';
