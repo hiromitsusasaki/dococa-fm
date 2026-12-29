@@ -36,3 +36,9 @@ The browser extension's journeys answer cookie and consent banners with DuckDuck
 **Original work:** https://github.com/duckduckgo/autoconsent (its `dist/autoconsent.playwright.js` and `rules/compact-rules.json`, at the version named on the first line of `consent-rules.js`)
 **Original license:** Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/ (the whole of `consent-rules.js`, our bridge included; the rest of this repository is Apache-2.0)
 **Copyright:** DuckDuckGo, Inc.
+
+## Added by agent-kit: third-party material in the skill's scripts
+
+- `skills/impeccable/scripts/modern-screenshot.umd.js`: `dist/index.js` of modern-screenshot 4.7.0, https://github.com/qq15725/modern-screenshot, MIT, Copyright (c) 2021-present wxm (`modern-screenshot-LICENSE`)
+- `skills/impeccable/scripts/live-browser.js`: some inline SVG icon paths (arrow-right, pencil) from Lucide, https://github.com/lucide-icons/lucide, ISC, Copyright (c) Lucide Icons and Contributors (`lucide-LICENSE`)
+- `skills/impeccable/scripts/live-browser.js`: some inline SVG icon paths (message-square, mic, eye) from Feather, https://github.com/feathericons/feather, MIT, Copyright (c) Cole Bemis (`feather-LICENSE`)
